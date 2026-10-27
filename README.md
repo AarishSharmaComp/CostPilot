@@ -1,0 +1,168 @@
+<div align="center">
+
+# ✈️ CostPilot
+
+### AWS FinOps platform: cost visibility, resource discovery, and rightsizing recommendations, with an AI agent on the roadmap
+
+Connects what you **spend** with the **resources** causing it, and tells you what to investigate, with evidence, confidence and risk attached.
+
+![Java](https://img.shields.io/badge/Java-Spring_Boot-6DB33F?logo=springboot&logoColor=white)
+![React](https://img.shields.io/badge/React-Vite_%2B_Tailwind-61DAFB?logo=react&logoColor=black)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Database-4169E1?logo=postgresql&logoColor=white)
+![AWS](https://img.shields.io/badge/AWS-Cost_Explorer_%7C_EC2_%7C_CloudWatch-FF9900?logo=amazonaws&logoColor=white)
+![Python](https://img.shields.io/badge/AI_agent-FastAPI_%7C_LangGraph_(planned)-3776AB?logo=python&logoColor=white)
+![Status](https://img.shields.io/badge/status-in_active_development-orange)
+
+</div>
+
+<!-- TODO: add a dashboard screenshot or GIF here (docs/images/dashboard.png). Biggest single upgrade to this README. -->
+
+---
+
+## The problem
+
+A cloud bill tells you *what* you spent, not *why*. Say you leave a test EC2 instance running: finding it means checking Cost Explorer, the EC2 console and CloudWatch separately, then deciding what is safe to change. CostPilot pulls those sources into one place and turns them into recommendations a human can act on.
+
+```
+Observe  →  Analyze  →  Recommend  →  (Approved) Act  →  Verify
+  ✅          ✅           ✅            📋             📋
+```
+
+## What's built
+
+| Area | What it does | Status |
+|---|---|---|
+| **AWS accounts & regions** | Manage connected accounts, sync available regions | 🟡 Implemented, verifying |
+| **EC2 discovery** | Discover instances, store state, type, tags and Terraform-related metadata | 🟡 Implemented, verifying |
+| **CloudWatch metrics** | Sync CPU utilization per instance, expose via API | 🟡 Implemented, verifying |
+| **Cost Explorer sync** | Pull cost data per account into PostgreSQL | 🟡 Implemented, verifying |
+| **Cost analytics & dashboard APIs** | Aggregate stored costs for the dashboard | 🟡 Implemented |
+| **Rightsizing recommendations** | Rule-based EC2 recommendations with **evidence, confidence and risk** | 🟡 Implemented, validating |
+| **React dashboard** | Accounts, costs, resources, metrics, recommendations (no mock data) | 🟡 Wired to backend, build being verified |
+| **AI agent** (Python, FastAPI, LangGraph) | Cost investigation, explanations | 📋 Planned |
+| **Terraform plan/apply with approval** | Controlled, human-approved changes | 📋 Planned |
+
+✅ verified · 🟡 implemented, end-to-end verification against a live AWS account in progress · 📋 planned, not in code yet
+
+<!-- TODO: once you verify a row against real AWS data, upgrade it to ✅. -->
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI[React Dashboard] -->|REST via /api proxy| API[Spring Boot Backend]
+    API --> DB[(PostgreSQL)]
+    API -->|AWS SDK| CE[Cost Explorer]
+    API -->|AWS SDK| EC2[EC2]
+    API -->|AWS SDK| CW[CloudWatch]
+    API --> REC[Rule-based<br/>Recommendation Engine]
+    API -.->|planned| AI[AI Agent<br/>FastAPI + LangGraph]
+    AI -.->|planned| TF[Terraform plan / apply<br/>with approval]
+```
+
+Solid lines exist today; dashed lines are planned. The backend follows a Controller → Service → Repository → PostgreSQL layering.
+
+## Design decisions
+
+- **AWS access stays in the backend.** The frontend never holds credentials; it calls REST endpoints through a single API module (`src/api.js`) and a Vite `/api` proxy.
+- **Store, don't just proxy.** Cost and resource data is persisted in PostgreSQL so the app can do historical comparison and keep resource records independent of what AWS returns right now.
+- **Rules before AI.** Recommendations come from a deterministic, testable rule engine. Every recommendation carries the evidence behind it, a confidence level and a risk level. The AI agent will explain and extend this layer, not replace it.
+- **Recommend, don't auto-apply.** CPU alone does not prove an instance is oversized, so output is "investigate this", never an automatic change. Risky actions will require explicit approval and an audit trail.
+- **Separate AI service.** The Python agent is isolated from the Java core so each can evolve and deploy independently.
+- <!-- TODO: add 1-2 decisions only you can describe, e.g. how repeated cost syncs avoid duplicate records. -->
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | React, Vite, Tailwind CSS |
+| Backend | Java, Spring Boot, Spring Web, Spring Data JPA |
+| Database | PostgreSQL |
+| AWS | AWS SDK for Java: Cost Explorer, EC2, CloudWatch |
+| AI (planned) | Python, FastAPI, LangGraph |
+| IaC (planned) | Terraform |
+| Tooling | Maven, npm, Postman collections (`.postman/`) |
+
+## API
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/api/health` | Backend liveness check |
+| `GET` | `/api/aws/costs` | List stored cost records |
+| `POST` | `/api/aws/costs/sync/{accountId}` | Pull cost data from AWS for an account |
+
+The backend also exposes endpoints for AWS accounts, region sync, resources, CloudWatch metrics, dashboard data, and recommendations with evidence. Import the Postman collection in `.postman/` to explore them.
+
+<!-- TODO: add the exact routes for accounts, resources, metrics, dashboard and recommendations from your controllers, plus one real sample response. -->
+
+## Getting started
+
+**Prerequisites:** JDK (version in `pom.xml`), Maven, Node.js + npm, PostgreSQL, and an AWS profile or IAM role with read access to Cost Explorer, EC2 and CloudWatch.
+
+```bash
+# 1. Clone
+git clone https://github.com/AarishSharmaComp/CostPilot.git
+cd CostPilot
+
+# 2. Database
+psql -c "CREATE DATABASE costpilot;"
+
+# 3. Backend (http://localhost:8080)
+cd costpilot-backend
+export SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/costpilot
+export SPRING_DATASOURCE_USERNAME=your_user
+export SPRING_DATASOURCE_PASSWORD=your_password
+export AWS_PROFILE=costpilot
+./mvnw spring-boot:run
+
+# 4. Frontend (new terminal)
+cd costpilot-frontend
+npm install
+npm run dev
+```
+
+```bash
+curl http://localhost:8080/api/health
+```
+
+> **Cost note:** Cost Explorer API requests are billed per call. Run syncs deliberately, not in a loop.
+>
+> **Security note:** Never commit credentials. Use an AWS CLI profile or IAM role with only the permissions you need.
+
+## Known limitations
+
+Being upfront about what is still being verified:
+
+- **Cost accuracy.** Cost Explorer results are still being reconciled with the AWS billing console. Credits, discounts, metric choice (unblended vs net/amortized), date range and billing-data delay can all make the two differ.
+- **Terminated instances.** Discovery reflects current EC2 state. Reliably tracking terminated instances needs lifecycle reconciliation (and CloudTrail for history), which is in progress.
+- **Rightsizing uses CPU only.** Memory, network and disk are not yet considered, so recommendations are prompts to investigate, not instructions.
+- **Frontend build.** Dashboard integration is complete but the full production build is still being verified.
+- **No AI agent or Terraform automation yet.** Both are on the roadmap below.
+
+## Roadmap
+
+- [x] Spring Boot + PostgreSQL foundation, layered architecture
+- [x] AWS account, region, EC2 and CloudWatch integrations
+- [x] Cost Explorer sync and cost analytics APIs
+- [x] Rule-based rightsizing recommendations with evidence, confidence, risk
+- [x] Frontend wired to backend (mock data removed)
+- [ ] Verify cost totals against the AWS billing console
+- [ ] EC2 lifecycle tracking, including terminated instances
+- [ ] Green frontend build, Docker Compose for one-command setup
+- [ ] GitHub Actions CI (build + test on every push)
+- [ ] Read-only AI agent: explain cost changes using cost + resource + metric data
+- [ ] Policy engine, savings estimates, approval workflow, audit log
+- [ ] Terraform plan/apply with human approval and post-change verification
+- [ ] Deploy to AWS with a live demo
+
+## Disclaimer
+
+CostPilot is an independent project, not an official AWS product. Modifying cloud resources can cause outages, data loss or unexpected charges. Use a test account and review every change before applying it.
+
+---
+
+<div align="center">
+
+Built by [Aarish Sharma](https://github.com/AarishSharmaComp) · [LinkedIn](https://www.linkedin.com/in/aarish-sharma-dev/) · [Portfolio](https://aarishbuilds.vercel.app)
+
+</div>
