@@ -4,9 +4,14 @@ import com.costpilot.aws.entity.AwsAccount;
 import com.costpilot.aws.entity.AwsResource;
 import jakarta.persistence.*;
 
+
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
+
+import org.hibernate.annotations.ColumnTransformer;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 @Entity
 @Table(name = "recommendations")
@@ -33,17 +38,13 @@ public class Recommendation {
     @Column(columnDefinition = "text")
     private String description;
 
-    @Column(
-            name = "current_configuration",
-            columnDefinition = "jsonb"
-    )
-    private String currentConfiguration;
+    @Column(name = "current_configuration", columnDefinition = "jsonb")
+@ColumnTransformer(write = "?::jsonb")
+private String currentConfiguration;
 
-    @Column(
-            name = "recommended_configuration",
-            columnDefinition = "jsonb"
-    )
-    private String recommendedConfiguration;
+    @Column(name = "recommended_configuration", columnDefinition = "jsonb")
+@ColumnTransformer(write = "?::jsonb")
+private String recommendedConfiguration;
 
     @Column(name = "current_monthly_cost")
     private BigDecimal currentMonthlyCost;

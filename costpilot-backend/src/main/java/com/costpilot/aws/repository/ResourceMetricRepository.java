@@ -22,4 +22,10 @@ public interface ResourceMetricRepository extends JpaRepository<ResourceMetric, 
             LocalDateTime startTime,
             LocalDateTime endTime
     );
+    boolean existsByResource_IdAndMetricNameAndTimestampAndStatistic(
+        UUID resourceId,
+        String metricName,
+        LocalDateTime timestamp,
+        String statistic
+);
 }

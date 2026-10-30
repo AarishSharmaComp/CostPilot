@@ -1,10 +1,7 @@
 package com.costpilot.cost.dto;
-
 import java.math.BigDecimal;
 import java.time.LocalDate;
-
 public class CostRecordResponse {
-
     private Long id;
     private LocalDate billingDate;
     private String serviceName;
@@ -15,10 +12,9 @@ public class CostRecordResponse {
     private BigDecimal unblendedCost;
     private BigDecimal blendedCost;
     private String currency;
-
+    private String recordType;
     public CostRecordResponse() {
     }
-
     public CostRecordResponse(
             Long id,
             LocalDate billingDate,
@@ -29,7 +25,8 @@ public class CostRecordResponse {
             String usageUnit,
             BigDecimal unblendedCost,
             BigDecimal blendedCost,
-            String currency
+            String currency,
+            String recordType
     ) {
         this.id = id;
         this.billingDate = billingDate;
@@ -41,45 +38,39 @@ public class CostRecordResponse {
         this.unblendedCost = unblendedCost;
         this.blendedCost = blendedCost;
         this.currency = currency;
+        this.recordType = recordType;
     }
-
     public Long getId() {
         return id;
     }
-
     public LocalDate getBillingDate() {
         return billingDate;
     }
-
     public String getServiceName() {
         return serviceName;
     }
-
     public String getRegion() {
         return region;
     }
-
     public String getUsageType() {
         return usageType;
     }
-
     public BigDecimal getUsageQuantity() {
         return usageQuantity;
     }
-
     public String getUsageUnit() {
         return usageUnit;
     }
-
     public BigDecimal getUnblendedCost() {
         return unblendedCost;
     }
-
     public BigDecimal getBlendedCost() {
         return blendedCost;
     }
-
     public String getCurrency() {
         return currency;
+    }
+    public String getRecordType() {
+        return recordType;
     }
 }

@@ -5,6 +5,8 @@ import jakarta.persistence.*;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
+import org.hibernate.annotations.ColumnTransformer;
+
 @Entity
 @Table(name = "recommendation_evidence")
 public class RecommendationEvidence {
@@ -39,7 +41,8 @@ public class RecommendationEvidence {
     private String description;
 
     @Column(name = "metadata", columnDefinition = "jsonb")
-    private String metadata;
+@ColumnTransformer(write = "?::jsonb")
+private String metadata;
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;

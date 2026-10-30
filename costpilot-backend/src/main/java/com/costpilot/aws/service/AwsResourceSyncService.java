@@ -14,6 +14,8 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.DescribeInstancesRequest;
 import software.amazon.awssdk.services.ec2.model.Instance;
 
+import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
+
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.UUID;
@@ -26,20 +28,23 @@ public class AwsResourceSyncService {
     private final AwsResourceRepository awsResourceRepository;
     private final ResourceTagRepository resourceTagRepository;
     private final AwsEc2ClientFactory awsEc2ClientFactory;
+    private final CloudTrailService cloudTrailService;
 
-    public AwsResourceSyncService(
-            AwsAccountRepository awsAccountRepository,
-            AwsRegionRepository awsRegionRepository,
-            AwsResourceRepository awsResourceRepository,
-            ResourceTagRepository resourceTagRepository,
-            AwsEc2ClientFactory awsEc2ClientFactory
-    ) {
+        public AwsResourceSyncService(
+                AwsAccountRepository awsAccountRepository,
+                AwsRegionRepository awsRegionRepository,
+                AwsResourceRepository awsResourceRepository,
+                ResourceTagRepository resourceTagRepository,
+                AwsEc2ClientFactory awsEc2ClientFactory,
+                CloudTrailService cloudTrailService
+        ) {
         this.awsAccountRepository = awsAccountRepository;
         this.awsRegionRepository = awsRegionRepository;
         this.awsResourceRepository = awsResourceRepository;
         this.resourceTagRepository = resourceTagRepository;
         this.awsEc2ClientFactory = awsEc2ClientFactory;
-    }
+        this.cloudTrailService = cloudTrailService;
+        }
 
     @Transactional
     public int syncEc2Resources(UUID awsAccountId) {
@@ -57,10 +62,13 @@ public class AwsResourceSyncService {
 
         for (AwsRegion awsRegion : activeRegions) {
 
-            String regionCode = awsRegion.getCode();
+        String regionCode = awsRegion.getCode();
 
-            Ec2Client ec2Client =
-                    awsEc2ClientFactory.createClient(regionCode);
+        Ec2Client ec2Client =
+                awsEc2ClientFactory.createClient(regionCode);
+
+        CloudTrailClient cloudTrailClient =
+                awsEc2ClientFactory.createCloudTrailClient(regionCode);
 
             try {
 
@@ -162,10 +170,8 @@ public class AwsResourceSyncService {
                             AwsResource savedResource =
                                     awsResourceRepository.save(resource);
 
-                            resourceTagRepository
-                                    .deleteByResource_Id(
-                                            savedResource.getId()
-                                    );
+                            resourceTagRepository.deleteByResource_Id(savedResource.getId());
+resourceTagRepository.flush();
 
                             instance.tags().forEach(tag -> {
 
@@ -194,9 +200,18 @@ public class AwsResourceSyncService {
                     }
                 }
 
-            } finally {
-
+                        } finally {
                 ec2Client.close();
+            }
+
+            try {
+                syncTerminatedInstances(
+                        awsAccountId,
+                        regionCode,
+                        cloudTrailClient
+                );
+            } finally {
+                cloudTrailClient.close();
             }
         }
 
@@ -209,4 +224,71 @@ public class AwsResourceSyncService {
 
         return synchronizedCount;
     }
+    private int syncTerminatedInstances(
+        UUID awsAccountId,
+        String regionCode,
+        CloudTrailClient cloudTrailClient) {
+
+    int updatedCount = 0;
+
+    var terminationEvents =
+            cloudTrailService.findTerminationEvents(cloudTrailClient);
+
+    for (var event : terminationEvents) {
+
+        if (!awsAccountRepository.existsById(awsAccountId)) {
+            throw new IllegalStateException("AWS account no longer exists");
+        }
+
+        var resourceOptional =
+                awsResourceRepository
+                        .findByAwsAccount_IdAndResourceId(
+                                awsAccountId,
+                                event.instanceId()
+                        );
+
+        if (resourceOptional.isEmpty()) {
+            continue;
+        }
+
+        AwsResource resource = resourceOptional.get();
+
+        if (resource.getRegion() == null
+                || !regionCode.equals(resource.getRegion().getCode())) {
+            continue;
+        }
+
+        if (!awsAccountRepository.findById(awsAccountId)
+                .map(account -> account.getAccountId()
+                        .equals(event.accountId()))
+                .orElse(false)) {
+            continue;
+        }
+
+        if (!regionCode.equals(event.region())) {
+            continue;
+        }
+
+        if (resource.getLaunchTime() != null
+                && event.eventTime().isBefore(
+                        resource.getLaunchTime().toInstant(ZoneOffset.UTC))) {
+            continue;
+        }
+
+        if (!"terminated".equalsIgnoreCase(resource.getStatus())) {
+            resource.setStatus("terminated");
+            resource.setUpdatedAt(LocalDateTime.now());
+            awsResourceRepository.save(resource);
+            updatedCount++;
+        }
+    }
+
+    System.out.println(
+        "CloudTrail reconciliation: region=" + regionCode
+                + ", terminated records updated=" + updatedCount
+);
+
+return updatedCount;
+}
+    
 }

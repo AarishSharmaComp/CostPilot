@@ -391,21 +391,19 @@ public List<CostTrendResponse> getCurrentMonthCostTrend() {
                 .orElse("USD");
     }
 
-    private CostRecordResponse toResponse(
-            CostRecord costRecord
-    ) {
-
-        return new CostRecordResponse(
-                costRecord.getId(),
-                costRecord.getBillingDate(),
-                costRecord.getServiceName(),
-                costRecord.getRegion(),
-                costRecord.getUsageType(),
-                costRecord.getUsageQuantity(),
-                costRecord.getUsageUnit(),
-                costRecord.getUnblendedCost(),
-                costRecord.getBlendedCost(),
-                costRecord.getCurrency()
-        );
-    }
+    private CostRecordResponse toResponse(CostRecord costRecord) {
+    return new CostRecordResponse(
+        costRecord.getId(),
+        costRecord.getBillingDate(),
+        costRecord.getServiceName(),
+        costRecord.getRegion(),
+        costRecord.getUsageType(),
+        costRecord.getUsageQuantity(),
+        costRecord.getUsageUnit(),
+        costRecord.getUnblendedCost(),
+        costRecord.getBlendedCost(),
+        costRecord.getCurrency(),
+        costRecord.getRecordType()
+    );
+}
 }

@@ -46,8 +46,11 @@ public class RecommendationGenerationService {
 
         int generatedCount = 0;
 
-        LocalDateTime endTime = LocalDateTime.now();
-        LocalDateTime startTime = endTime.minusHours(1);
+        LocalDateTime endTime =
+        LocalDateTime.now(java.time.ZoneOffset.UTC);
+
+LocalDateTime startTime =
+        endTime.minusDays(7);
 
         for (AwsResource resource : resources) {
 
@@ -90,10 +93,11 @@ public class RecommendationGenerationService {
             }
 
             Recommendation recommendation =
-                    createRightsizingRecommendation(
-                            resource,
-                            averageCpu
-                    );
+                createRightsizingRecommendation(
+                        resource,
+                        averageCpu,
+                        cpuMetrics.size()
+                );
 
             Recommendation savedRecommendation =
                     recommendationRepository.save(
@@ -165,9 +169,10 @@ public class RecommendationGenerationService {
     }
 
     private Recommendation createRightsizingRecommendation(
-            AwsResource resource,
-            BigDecimal averageCpu
-    ) {
+        AwsResource resource,
+        BigDecimal averageCpu,
+        int metricCount
+){
 
         Recommendation recommendation =
                 new Recommendation();
@@ -223,8 +228,11 @@ public class RecommendationGenerationService {
         );
 
         recommendation.setConfidenceScore(
-                calculateConfidence(averageCpu)
-        );
+        calculateConfidence(
+                averageCpu,
+                metricCount
+        )
+);
 
         recommendation.setRiskLevel(
                 "LOW"
@@ -242,13 +250,22 @@ public class RecommendationGenerationService {
                 resource.getTerraformManaged()
         );
 
-        recommendation.setReasoning(
-                "Average CPU utilization over the last hour is "
-                        + averageCpu
-                        + "%. The configured rule considers "
-                        + "running EC2 instances below 20% average CPU "
-                        + "as candidates for rightsizing review."
-        );
+        String evidenceLevel = metricCount < 50
+        ? "PRELIMINARY"
+        : "OBSERVATION_BASED";
+
+recommendation.setReasoning(
+        evidenceLevel
+                + ": Average CPU utilization is "
+                + averageCpu
+                + "% based on "
+                + metricCount
+                + " CloudWatch datapoints. "
+                + "The configured rule considers running EC2 "
+                + "instances below 20% average CPU as candidates "
+                + "for rightsizing review. Additional monitoring "
+                + "is recommended before making infrastructure changes."
+);
 
         recommendation.setStatus(
                 "PENDING"
@@ -290,7 +307,7 @@ public class RecommendationGenerationService {
         );
 
         evidence.setMetricValue(
-                averageCpu
+                averageCpu.doubleValue()
         );
 
         evidence.setMetricUnit(
@@ -327,25 +344,35 @@ public class RecommendationGenerationService {
     }
 
     private BigDecimal calculateConfidence(
-            BigDecimal averageCpu
-    ) {
+        BigDecimal averageCpu,
+        int metricCount
+) {
 
-        if (averageCpu.compareTo(
-                BigDecimal.valueOf(10)
-        ) < 0) {
-
-            return BigDecimal.valueOf(0.90);
-        }
-
-        if (averageCpu.compareTo(
-                BigDecimal.valueOf(15)
-        ) < 0) {
-
-            return BigDecimal.valueOf(0.80);
-        }
-
-        return BigDecimal.valueOf(0.70);
+    // Limited data: preliminary recommendation
+    if (metricCount < 50) {
+        return BigDecimal.valueOf(0.40);
     }
+
+    // Moderate data availability
+    if (metricCount < 500) {
+        return BigDecimal.valueOf(0.60);
+    }
+
+    // Good data availability
+    if (averageCpu.compareTo(
+            BigDecimal.valueOf(10)
+    ) < 0) {
+        return BigDecimal.valueOf(0.90);
+    }
+
+    if (averageCpu.compareTo(
+            BigDecimal.valueOf(15)
+    ) < 0) {
+        return BigDecimal.valueOf(0.80);
+    }
+
+    return BigDecimal.valueOf(0.70);
+}
 
     private String escapeJson(
             String value

@@ -36,3 +36,50 @@ Mock data lives at the top of `src/main.jsx`. Replace with calls to:
 - `POST /api/terraform/{id}/apply` → handleApply
 - `GET /api/audit-logs` → audit
 - `POST /api/agent/runs` → AgentActivity's script
+
+
+## Spring Boot integration
+
+The frontend now consumes the CostPilot Spring Boot backend instead of the original mock data.
+
+### Local development
+
+Run the backend on `http://localhost:8080`, then run:
+
+```bash
+npm install
+npm run dev
+```
+
+The Vite development server proxies `/api/*` to the Spring Boot server.
+
+### API base URL
+
+`src/api.js` uses:
+
+```text
+VITE_API_BASE_URL=/api
+```
+
+For a deployed frontend, set `VITE_API_BASE_URL` to the publicly reachable backend API base URL.
+
+### Currently connected
+
+- `GET /api/health`
+- `GET /api/aws/accounts`
+- `GET /api/dashboard`
+- `GET /api/aws/resources`
+- `GET /api/aws/resources/account/{accountId}`
+- `GET /api/aws/resources/{resourceId}/metrics`
+- `GET /api/aws/resources/{resourceId}/metrics/{metricName}`
+- `GET /api/aws/costs`
+- `GET /api/aws/costs/trend`
+- `GET /api/aws/costs/service-breakdown`
+- `GET /api/recommendations`
+- `GET /api/recommendations/account/{accountId}`
+- `GET /api/recommendations/{recommendationId}/evidence`
+- `POST /api/aws/regions/sync`
+- `POST /api/aws/accounts/{accountId}/sync`
+- `POST /api/recommendations/generate/{accountId}`
+
+Terraform execution, persistent approvals, audit-log queries, agent-run events, forecasts, and Copilot conversations remain read-only/placeholders until their corresponding Spring Boot/FastAPI APIs are implemented.

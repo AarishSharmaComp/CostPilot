@@ -24,19 +24,19 @@ import java.util.UUID;
 @Service
 public class CloudWatchMetricService {
 
-    private final CloudWatchClient cloudWatchClient;
+    private final AwsEc2ClientFactory awsEc2ClientFactory;
     private final AwsResourceRepository awsResourceRepository;
     private final ResourceMetricRepository resourceMetricRepository;
 
     public CloudWatchMetricService(
-            CloudWatchClient cloudWatchClient,
-            AwsResourceRepository awsResourceRepository,
-            ResourceMetricRepository resourceMetricRepository
-    ) {
-        this.cloudWatchClient = cloudWatchClient;
-        this.awsResourceRepository = awsResourceRepository;
-        this.resourceMetricRepository = resourceMetricRepository;
-    }
+        AwsResourceRepository awsResourceRepository,
+        ResourceMetricRepository resourceMetricRepository,
+        AwsEc2ClientFactory awsEc2ClientFactory
+) {
+    this.awsResourceRepository = awsResourceRepository;
+    this.resourceMetricRepository = resourceMetricRepository;
+    this.awsEc2ClientFactory = awsEc2ClientFactory;
+}
 
     @Transactional
     public int syncCpuMetrics(UUID resourceId) {
@@ -49,7 +49,7 @@ public class CloudWatchMetricService {
         }
 
         Instant endTime = Instant.now();
-        Instant startTime = endTime.minusSeconds(3600);
+        Instant startTime = endTime.minusSeconds(7L * 24 * 60 * 60);
 
         Dimension instanceDimension = Dimension.builder()
                 .name("InstanceId")
@@ -81,8 +81,15 @@ public class CloudWatchMetricService {
                 .scanBy("TimestampDescending")
                 .build();
 
-        GetMetricDataResponse response =
-                cloudWatchClient.getMetricData(request);
+        GetMetricDataResponse response;
+
+try (CloudWatchClient regionalCloudWatchClient =
+             awsEc2ClientFactory.createCloudWatchClient(
+                     resource.getRegion().getCode()
+             )) {
+
+    response = regionalCloudWatchClient.getMetricData(request);
+}
 
         if (response.metricDataResults().isEmpty()) {
             return 0;
@@ -107,18 +114,32 @@ public class CloudWatchMetricService {
                 continue;
             }
 
+            LocalDateTime metricTimestamp =
+        LocalDateTime.ofInstant(
+                timestamps.get(i),
+                ZoneOffset.UTC
+        );
+
+boolean alreadyExists =
+        resourceMetricRepository
+                .existsByResource_IdAndMetricNameAndTimestampAndStatistic(
+                        resource.getId(),
+                        "CPUUtilization",
+                        metricTimestamp,
+                        "Average"
+                );
+
+if (alreadyExists) {
+    continue;
+}
+
             ResourceMetric resourceMetric = new ResourceMetric();
 
             resourceMetric.setResource(resource);
             resourceMetric.setMetricName("CPUUtilization");
             resourceMetric.setMetricNamespace("AWS/EC2");
 
-            resourceMetric.setTimestamp(
-                    LocalDateTime.ofInstant(
-                            timestamps.get(i),
-                            ZoneOffset.UTC
-                    )
-            );
+            resourceMetric.setTimestamp(metricTimestamp);
 
             resourceMetric.setValue(value);
 

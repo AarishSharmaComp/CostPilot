@@ -4,6 +4,8 @@ import org.springframework.stereotype.Component;
 import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
+import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 
 @Component
 public class AwsEc2ClientFactory {
@@ -23,4 +25,17 @@ public class AwsEc2ClientFactory {
                 .credentialsProvider(credentialsProvider)
                 .build();
     }
+    public CloudTrailClient createCloudTrailClient(String regionCode) {
+    return CloudTrailClient.builder()
+            .region(Region.of(regionCode))
+            .credentialsProvider(credentialsProvider)
+            .build();
+}
+public CloudWatchClient createCloudWatchClient(String regionCode) {
+
+    return CloudWatchClient.builder()
+            .region(Region.of(regionCode))
+            .credentialsProvider(credentialsProvider)
+            .build();
+}
 }

@@ -2,6 +2,7 @@ package com.costpilot.aws.repository;
 
 import com.costpilot.aws.entity.AwsResource;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 
 import java.util.List;
 import java.util.Optional;
@@ -20,4 +21,15 @@ public interface AwsResourceRepository extends JpaRepository<AwsResource, UUID> 
             UUID awsAccountId,
             String resourceId
     );
+    @Query("""
+    SELECT COUNT(r)
+    FROM AwsResource r
+    WHERE LOWER(r.serviceName) = 'ec2'
+      AND LOWER(r.status) IN ('running', 'stopped')
+""")
+long countActiveEc2Resources();
+List<AwsResource> findByAwsAccount_IdAndServiceNameIgnoreCase(
+        UUID awsAccountId,
+        String serviceName
+);
 }

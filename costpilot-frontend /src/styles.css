@@ -114,6 +114,61 @@ nav{padding:16px 12px;overflow-y:auto;flex:1;}
 .rec-grid.large{grid-template-columns:repeat(3,1fr);}
 .rec-card{text-align:left;background:var(--surface);border:1px solid var(--border-soft);border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:8px;}
 .rec-card:hover{border-color:var(--border);background:var(--surface-hover);}
+/* ---------- dashboard recommendation cards ---------- */
+
+.rec-mini-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.rec-mini {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 14px;
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    text-align: left;
+    transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.rec-mini:hover {
+    background: var(--surface-hover);
+    border-color: var(--cyan);
+}
+
+.rec-mini > div {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.rec-mini b {
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+.rec-mini > strong {
+    color: var(--green);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.rec-mini > strong small {
+    color: var(--text-3);
+    font-family: var(--font-ui);
+    font-size: 10px;
+    margin-left: 3px;
+}
 .rec-top{display:flex;align-items:center;justify-content:space-between;}
 .rec-top strong{font-family:var(--font-mono);color:var(--green);font-size:14px;font-weight:700;}
 .rec-top strong small{color:var(--text-2);font-weight:600;font-family:var(--font-ui);}
@@ -319,4 +374,41 @@ td small{color:var(--text-3);font-family:var(--font-mono);font-size:11px;}
   .select{display:none;}
   .chat-top{margin-left:0;}
   .copilot{right:8px;bottom:8px;width:calc(100vw - 16px);}
+}
+.suggested-questions {
+display: flex;
+flex-direction: column;
+align-items: flex-start;
+gap: 8px;
+padding: 8px 16px 16px;
+}
+
+.suggested-questions > p {
+margin: 0 0 4px;
+color: #8c9aab;
+font-size: 13px;
+}
+
+.suggested-question {
+max-width: 100%;
+padding: 9px 12px;
+border: 1px solid #263544;
+border-radius: 12px;
+background: #161e27;
+color: #b7c5d6;
+font: inherit;
+font-size: 13px;
+text-align: left;
+cursor: pointer;
+transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.suggested-question:hover {
+border-color: #36c4ec;
+background: #1b2934;
+}
+
+.suggested-question:focus-visible {
+outline: 2px solid #36c4ec;
+outline-offset: 2px;
 }
