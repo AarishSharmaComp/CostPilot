@@ -5,7 +5,7 @@ import {
   BrainCircuit, Check, ChevronDown, ChevronRight, ChevronLeft, CircleDollarSign,
   Database, FileCode2, HardDrive, LayoutDashboard, ListChecks, Menu,
   RefreshCw, Search, Server, ShieldCheck, Sparkles, Terminal, UserRound,
-  X, Zap, TrendingDown, TrendingUp
+  Eye, EyeOff, LogOut, X, Zap, TrendingDown, TrendingUp
 } from "lucide-react";
 import {
   AreaChart, Area, LineChart, Line, CartesianGrid,
@@ -26,6 +26,13 @@ const emptyDashboard = {
   realizedSavings: 0,
   costTrend: [],
   serviceBreakdown: [],
+};
+
+const emptyCostForecast = {
+  actualMonthToDateCost: 0,
+  remainingForecast: 0,
+  forecastedMonthEndCost: 0,
+  currency: "USD",
 };
 
 
@@ -55,6 +62,13 @@ function formatMoneyValue(value, currency = "USD") {
   } catch {
     return `${currency || "USD"} ${amount.toFixed(2)}`;
   }
+}
+
+function requestErrorMessage(error, fallback) {
+  if (error?.status === 403) return "Your account does not have permission to perform this action.";
+  if (error?.status === 503) return "CostPilot is temporarily unavailable. Please try again shortly.";
+  if (error?.status === 0) return "Could not connect to the CostPilot backend.";
+  return error?.message || fallback;
 }
 
 function money(n, currency = "USD") {
@@ -925,7 +939,15 @@ function Topbar({
   setRegion,
   period,
   setPeriod,
+  user,
+  onLogout,
+  logoutLoading,
+  logoutError,
 }) {
+  const [profileOpen, setProfileOpen] = useState(false);
+  const displayName = [user?.firstName, user?.lastName].filter(Boolean).join(" ") || user?.email || "Account";
+  const initials = displayName.trim().slice(0, 1).toUpperCase() || "U";
+
   return (
     <header className="topbar">
       <button className="menu-btn" onClick={onMenu}><Menu size={20} /></button>
@@ -947,12 +969,43 @@ function Topbar({
       />
       <button className="icon-btn notification"><Bell size={17} /><span>0</span></button>
       <button className="chat-top" onClick={onChat}><Sparkles size={16} /> Copilot</button>
-      <div className="avatar">A</div>
+      <div className="profile-menu-wrap">
+        <button
+          className="profile-trigger"
+          type="button"
+          aria-label="Open user menu"
+          aria-haspopup="menu"
+          aria-expanded={profileOpen}
+          onClick={() => setProfileOpen((open) => !open)}
+        >
+          <span className="avatar">{initials}</span>
+          <ChevronDown size={13} />
+        </button>
+        {profileOpen && (
+          <div className="profile-menu" role="menu">
+            <div className="profile-details">
+              <b>{displayName}</b>
+              <span>{user?.email}</span>
+              <small>{user?.role}</small>
+            </div>
+            {logoutError && <p className="profile-error" role="alert">{logoutError}</p>}
+            <button
+              className="profile-logout"
+              type="button"
+              role="menuitem"
+              onClick={onLogout}
+              disabled={logoutLoading}
+            >
+              <LogOut size={15} /> {logoutLoading ? "Signing out…" : "Sign out"}
+            </button>
+          </div>
+        )}
+      </div>
     </header>
   );
 }
 
-function Chat({ close }) {
+function Chat({ close, accountId }) {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState([
     {
@@ -975,6 +1028,14 @@ function Chat({ close }) {
 
     if (!message || loading) return;
 
+    if (!accountId) {
+      setMessages((prev) => [
+        ...prev,
+        { role: "agent", content: "Select an AWS account before asking about its costs." },
+      ]);
+      return;
+    }
+
     setMessages((prev) => [
       ...prev,
       { role: "user", content: message },
@@ -983,22 +1044,7 @@ function Chat({ close }) {
     setLoading(true);
 
     try {
-      const response = await fetch(
-        "http://localhost:8000/api/agent/chat",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ message }),
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error(`Request failed: ${response.status}`);
-      }
-
-      const data = await response.json();
+      const data = await api.chatWithAgent(message, accountId);
 
       setMessages((prev) => [
         ...prev,
@@ -1013,14 +1059,21 @@ function Chat({ close }) {
         },
       ]);
     } catch (error) {
-      console.error("CostPilot chat error:", error);
-
+      let agentMessage = "I couldn't complete that request. Please try again shortly.";
+      if (error.status === 403) {
+        agentMessage = "You don't have permission to use the agent for this request.";
+      } else if (error.status === 404) {
+        agentMessage = "The selected AWS account could not be found.";
+      } else if (error.status === 503) {
+        agentMessage = "The FinOps Agent is temporarily unavailable. Please try again shortly.";
+      } else if (error.status === 0) {
+        agentMessage = "CostPilot could not reach the FinOps Agent. Please try again shortly.";
+      }
       setMessages((prev) => [
         ...prev,
         {
           role: "agent",
-          content:
-            "I couldn't connect to the FinOps Agent. Please check that the Python backend is running and the chat endpoint is configured.",
+          content: agentMessage,
         },
       ]);
     } finally {
@@ -1111,13 +1164,268 @@ function Chat({ close }) {
   );
 }
 
+function LoginPage({ onLogin }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (loading) return;
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    if (!password) {
+      setError("Enter your password.");
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+    try {
+      const profile = await api.login(normalizedEmail, password);
+      setPassword("");
+      onLogin(profile);
+    } catch (err) {
+      if (err.status === 429) {
+        setError("Too many sign-in attempts. Please wait a little and try again.");
+      } else if (err.status === 401 || err.status === 400) {
+        setError("Email or password is incorrect.");
+      } else if (err.status === 503) {
+        setError("Sign-in is temporarily unavailable. Please try again shortly.");
+      } else if (err.status === 0) {
+        setError("Could not reach CostPilot. Check your connection and try again.");
+      } else {
+        setError("Could not sign in. Please try again.");
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <main className="auth-page">
+      <section className="auth-card" aria-labelledby="login-title">
+        <div className="auth-brand-mark"><ShieldCheck size={23} /></div>
+        <p className="auth-eyebrow">CLOUD FINANCIAL OPERATIONS</p>
+        <h1 id="login-title">Welcome to CostPilot</h1>
+        <p className="auth-subtitle">Sign in to continue to your cloud cost dashboard.</p>
+
+        <form className="login-form" onSubmit={submit} noValidate>
+          <label htmlFor="login-email">Email</label>
+          <input
+            id="login-email"
+            name="email"
+            type="email"
+            autoComplete="username"
+            inputMode="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            placeholder="name@company.com"
+            required
+            disabled={loading}
+          />
+
+          <label htmlFor="login-password">Password</label>
+          <div className="password-field">
+            <input
+              id="login-password"
+              name="password"
+              type={showPassword ? "text" : "password"}
+              autoComplete="current-password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              placeholder="Enter your password"
+              required
+              disabled={loading}
+            />
+            <button
+              type="button"
+              className="password-toggle"
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              aria-pressed={showPassword}
+              onClick={() => setShowPassword((visible) => !visible)}
+              disabled={loading}
+            >
+              {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+            </button>
+          </div>
+
+          {error && <div className="login-error" role="alert">{error}</div>}
+          <button className="primary-btn login-submit" type="submit" disabled={loading}>
+            {loading && <RefreshCw size={15} className="spin" />}
+            {loading ? "Signing in…" : "Sign in"}
+          </button>
+        </form>
+        <p className="auth-footnote">Access is provided by your CostPilot administrator.</p>
+      </section>
+    </main>
+  );
+}
+
+function AuthenticatedRoot() {
+  const [authState, setAuthState] = useState("checking");
+  const [user, setUser] = useState(null);
+  const [path, setPath] = useState(window.location.pathname);
+  const [authError, setAuthError] = useState("");
+  const [logoutLoading, setLogoutLoading] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+
+  const navigateTo = (nextPath, replace = false) => {
+    if (window.location.pathname !== nextPath) {
+      if (replace) window.history.replaceState({}, "", nextPath);
+      else window.history.pushState({}, "", nextPath);
+    }
+    setPath(nextPath);
+  };
+
+  useEffect(() => {
+    const onPopState = () => setPath(window.location.pathname);
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api.setUnauthorizedHandler(() => {
+      if (!active) return;
+      setUser(null);
+      setAuthState("unauthenticated");
+      setLogoutError("");
+      navigateTo("/login", true);
+    });
+
+    api.getCurrentUser()
+      .then((profile) => {
+        if (!active) return;
+        setUser(profile);
+        setAuthError("");
+        setAuthState("authenticated");
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err.status === 401) {
+          setUser(null);
+          setAuthState("unauthenticated");
+          navigateTo("/login", true);
+        } else {
+          setAuthError(err.status === 503
+            ? "CostPilot is temporarily unavailable. Your session has not been changed."
+            : err.message || "Could not check your CostPilot session.");
+          setAuthState("unavailable");
+        }
+      });
+
+    return () => {
+      active = false;
+      api.setUnauthorizedHandler(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (authState === "authenticated" && path === "/login") navigateTo("/", true);
+    if (authState === "unauthenticated" && path !== "/login") navigateTo("/login", true);
+  }, [authState, path]);
+
+  const handleLogin = (profile) => {
+    setUser(profile);
+    setAuthError("");
+    setLogoutError("");
+    setAuthState("authenticated");
+    navigateTo("/", true);
+  };
+
+  const retrySessionCheck = () => {
+    setAuthState("checking");
+    setAuthError("");
+    api.getCurrentUser()
+      .then((profile) => {
+        setUser(profile);
+        setAuthState("authenticated");
+      })
+      .catch((err) => {
+        if (err.status === 401) {
+          setUser(null);
+          setAuthState("unauthenticated");
+          navigateTo("/login", true);
+        } else {
+          setAuthError(err.status === 503
+            ? "CostPilot is temporarily unavailable. Your session has not been changed."
+            : err.message || "Could not check your CostPilot session.");
+          setAuthState("unavailable");
+        }
+      });
+  };
+
+  const handleLogout = async () => {
+    if (logoutLoading) return;
+    setLogoutLoading(true);
+    setLogoutError("");
+    try {
+      await api.logout();
+      setUser(null);
+      setAuthState("unauthenticated");
+      navigateTo("/login", true);
+    } catch (err) {
+      if (err.status === 401) {
+        setUser(null);
+        setAuthState("unauthenticated");
+        navigateTo("/login", true);
+      } else {
+        setLogoutError(err.status === 503
+          ? "Sign out is temporarily unavailable. Please retry."
+          : "Could not sign out. Please retry when the service is available.");
+      }
+    } finally {
+      setLogoutLoading(false);
+    }
+  };
+
+  if (authState === "checking") {
+    return <main className="auth-loading"><RefreshCw size={19} className="spin" /> Checking your CostPilot session…</main>;
+  }
+
+  if (authState === "unavailable") {
+    return (
+      <main className="auth-loading auth-unavailable">
+        <div className="auth-check-card">
+          <AlertTriangle size={22} />
+          <h1>CostPilot is unavailable</h1>
+          <p>{authError}</p>
+          <button className="primary-btn" type="button" onClick={retrySessionCheck}>
+            <RefreshCw size={15} /> Try again
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  if (authState === "unauthenticated") {
+    return <LoginPage onLogin={handleLogin} />;
+  }
+
+  return (
+    <App
+      user={user}
+      onLogout={handleLogout}
+      logoutLoading={logoutLoading}
+      logoutError={logoutError}
+    />
+  );
+}
+
 /* =====================================================================
    APP — this is where the state loop lives. Every page reads from the
    same recs / tfItems / audit state, so an approval anywhere in the
    app is reflected everywhere else immediately.
 ===================================================================== */
 
-function App() {
+function App({ user, onLogout, logoutLoading, logoutError }) {
   const [page, setPage] = useState("Dashboard");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
@@ -1137,12 +1445,7 @@ function App() {
   const [costTrend, setCostTrend] = useState([]);
   const [selectedPeriodCost, setSelectedPeriodCost] = useState(0);
   const [costLoading, setCostLoading] = useState(false);
-  const [costForecast, setCostForecast] = useState({
-  actualMonthToDateCost: 0,
-  remainingForecast: 0,
-  forecastedMonthEndCost: 0,
-  currency: "USD",
-});
+  const [costForecast, setCostForecast] = useState(emptyCostForecast);
 
 const [forecastLoading, setForecastLoading] = useState(false);
   const [resources, setResources] = useState([]);
@@ -1153,6 +1456,7 @@ const [forecastLoading, setForecastLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState("");
+  const [errorStatus, setErrorStatus] = useState(null);
 
   const showToast = (msg) => {
     setToast(msg);
@@ -1167,6 +1471,7 @@ const [forecastLoading, setForecastLoading] = useState(false);
   const loadData = async (selectedAccountId = accountId) => {
     setLoading(true);
     setError("");
+    setErrorStatus(null);
 
     try {
       const [
@@ -1265,7 +1570,10 @@ const [forecastLoading, setForecastLoading] = useState(false);
       setTfItems([]);
     } catch (err) {
       console.error(err);
-      setError(err.message || "Could not connect to the CostPilot backend.");
+      if (err.status !== 401) {
+        setErrorStatus(err.status || null);
+        setError(requestErrorMessage(err, "Could not load CostPilot data."));
+      }
     } finally {
       setLoading(false);
     }
@@ -1304,7 +1612,7 @@ const loadCostTrend = async (days = costTrendDays) => {
   } catch (err) {
     console.error("Failed to load cost trend:", err);
     setCostTrend([]);
-    showToast(`Could not load cost trend: ${err.message}`);
+    showToast(requestErrorMessage(err, "Could not load cost trend."));
   } finally {
     setCostTrendLoading(false);
   }
@@ -1324,16 +1632,22 @@ const loadSelectedPeriodCost = async (days = costTrendDays) => {
     setSelectedPeriodCost(Number(data ?? 0));
   } catch (err) {
     console.error("Failed to load selected-period AWS cost:", err);
-    showToast(`Could not load AWS cost: ${err.message}`);
+    showToast(requestErrorMessage(err, "Could not load AWS cost."));
   } finally {
     setCostLoading(false);
   }
 };
-const loadCostForecast = async () => {
+const loadCostForecast = async (selectedAccountId = accountId) => {
+  if (!selectedAccountId) {
+    setCostForecast(emptyCostForecast);
+    setForecastLoading(false);
+    return;
+  }
+
   setForecastLoading(true);
 
   try {
-    const data = await api.getCostForecast();
+    const data = await api.getCostForecast(selectedAccountId);
 
     setCostForecast({
       actualMonthToDateCost: Number(data.actualMonthToDateCost || 0),
@@ -1343,7 +1657,7 @@ const loadCostForecast = async () => {
     });
   } catch (err) {
     console.error("Failed to load AWS forecast:", err);
-    showToast(`Could not load AWS forecast: ${err.message}`);
+    showToast(requestErrorMessage(err, "Could not load AWS forecast."));
   } finally {
     setForecastLoading(false);
   }
@@ -1353,8 +1667,8 @@ const loadCostForecast = async () => {
     loadData();
   }, []);
   useEffect(() => {
-  loadCostForecast();
-}, []);
+    loadCostForecast(accountId);
+  }, [accountId]);
 
   useEffect(() => {
   const days = getDaysFromPeriod(period);
@@ -1378,13 +1692,13 @@ const loadCostForecast = async () => {
 
     setSyncing(true);
     try {
-      await api.syncRegions();
+      await api.syncRegions(accountId);
       const result = await api.syncAccount(accountId);
       showToast(result || "AWS synchronization completed.");
       await loadData(accountId);
     } catch (err) {
       console.error(err);
-      showToast(`Sync failed: ${err.message}`);
+      showToast(requestErrorMessage(err, "AWS synchronization failed."));
     } finally {
       setSyncing(false);
     }
@@ -1402,7 +1716,7 @@ const loadCostForecast = async () => {
       await loadData(accountId);
     } catch (err) {
       console.error(err);
-      showToast(`Generation failed: ${err.message}`);
+      showToast(requestErrorMessage(err, "Recommendation generation failed."));
     }
   };
 
@@ -1415,7 +1729,7 @@ const loadCostForecast = async () => {
       setSelectedResourceMetrics(Array.isArray(metrics) ? metrics : []);
     } catch (err) {
       console.error(err);
-      showToast(`Could not load metrics: ${err.message}`);
+      showToast(requestErrorMessage(err, "Could not load resource metrics."));
     }
 
     navigate("Resource Detail");
@@ -1466,6 +1780,10 @@ const loadCostForecast = async () => {
           setRegion={setRegion}
           period={period}
           setPeriod={setPeriod}
+          user={user}
+          onLogout={onLogout}
+          logoutLoading={logoutLoading}
+          logoutError={logoutError}
         />
 
         <main className="page">
@@ -1479,7 +1797,7 @@ const loadCostForecast = async () => {
             <div className="approval-banner">
               <AlertTriangle size={20} />
               <div>
-                <b>Backend connection error</b>
+                <b>{errorStatus === 403 ? "Access denied" : errorStatus === 503 ? "CostPilot temporarily unavailable" : "Backend connection error"}</b>
                 <span>{error}</span>
               </div>
               <button className="secondary-btn" onClick={() => loadData(accountId)}>
@@ -1587,7 +1905,7 @@ const loadCostForecast = async () => {
         <Sparkles size={17} /> Ask FinOps Agent
       </button>
 
-      {chatOpen && <Chat close={() => setChatOpen(false)} />}
+      {chatOpen && <Chat close={() => setChatOpen(false)} accountId={accountId} />}
 
       {drawerRec && (
         <RecommendationDrawer
@@ -1612,4 +1930,4 @@ const loadCostForecast = async () => {
   );
 }
 
-createRoot(document.getElementById("root")).render(<App />);
+createRoot(document.getElementById("root")).render(<AuthenticatedRoot />);

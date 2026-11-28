@@ -1,5 +1,7 @@
 package com.costpilot.aws.service;
 
+import com.costpilot.aws.entity.AwsAccount;
+import com.costpilot.aws.repository.AwsAccountRepository;
 import org.springframework.stereotype.Service;
 import software.amazon.awssdk.services.costexplorer.CostExplorerClient;
 import software.amazon.awssdk.services.costexplorer.model.DateInterval;
@@ -19,17 +21,25 @@ import software.amazon.awssdk.services.costexplorer.model.Metric;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 public class CostExplorerService {
 
-    private final CostExplorerClient costExplorerClient;
+    private final AwsEc2ClientFactory awsEc2ClientFactory;
+    private final AwsAccountRepository awsAccountRepository;
 
-    public CostExplorerService(CostExplorerClient costExplorerClient) {
-        this.costExplorerClient = costExplorerClient;
+    public CostExplorerService(
+            AwsEc2ClientFactory awsEc2ClientFactory,
+            AwsAccountRepository awsAccountRepository
+    ) {
+        this.awsEc2ClientFactory = awsEc2ClientFactory;
+        this.awsAccountRepository = awsAccountRepository;
     }
 
-    public List<String> getRecentCosts() {
+    public List<String> getRecentCosts(UUID awsAccountId) {
+
+        AwsAccount account = getAccount(awsAccountId);
 
         LocalDate endDate = LocalDate.now();
         LocalDate startDate = endDate.minusDays(7);
@@ -51,8 +61,11 @@ public class CostExplorerService {
                 .groupBy(groupDefinition)
                 .build();
 
-        GetCostAndUsageResponse response =
-                costExplorerClient.getCostAndUsage(request);
+        GetCostAndUsageResponse response;
+        try (CostExplorerClient costExplorerClient =
+                     awsEc2ClientFactory.createCostExplorerClient(account)) {
+            response = costExplorerClient.getCostAndUsage(request);
+        }
 
         List<String> results = new ArrayList<>();
 
@@ -81,7 +94,9 @@ public class CostExplorerService {
 
         return results;
     }
-    public double getCurrentMonthForecast() {
+    public double getCurrentMonthForecast(UUID awsAccountId) {
+
+    AwsAccount account = getAccount(awsAccountId);
 
     LocalDate today = LocalDate.now();
 
@@ -102,14 +117,19 @@ LocalDate endDate = today.plusMonths(1)
                     .granularity(Granularity.MONTHLY)
                     .build();
 
-    GetCostForecastResponse response =
-            costExplorerClient.getCostForecast(request);
+    GetCostForecastResponse response;
+    try (CostExplorerClient costExplorerClient =
+                 awsEc2ClientFactory.createCostExplorerClient(account)) {
+        response = costExplorerClient.getCostForecast(request);
+    }
 
     return Double.parseDouble(
             response.total().amount()
     );
 }
-public double getCurrentMonthActualCost() {
+public double getCurrentMonthActualCost(UUID awsAccountId) {
+
+    AwsAccount account = getAccount(awsAccountId);
 
     LocalDate today = LocalDate.now();
 
@@ -127,8 +147,11 @@ public double getCurrentMonthActualCost() {
                     .metrics("UnblendedCost")
                     .build();
 
-    GetCostAndUsageResponse response =
-            costExplorerClient.getCostAndUsage(request);
+    GetCostAndUsageResponse response;
+    try (CostExplorerClient costExplorerClient =
+                 awsEc2ClientFactory.createCostExplorerClient(account)) {
+        response = costExplorerClient.getCostAndUsage(request);
+    }
 //             System.out.println("AWS ACTUAL COST RESPONSE:");
 // System.out.println(response.resultsByTime());
 
@@ -157,4 +180,11 @@ for (ResultByTime result : response.resultsByTime()) {
     .filter(amount -> amount > 0)
     .sum();
 }
+
+    private AwsAccount getAccount(UUID awsAccountId) {
+        return awsAccountRepository.findById(awsAccountId)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "AWS account not found: " + awsAccountId
+                ));
+    }
 }

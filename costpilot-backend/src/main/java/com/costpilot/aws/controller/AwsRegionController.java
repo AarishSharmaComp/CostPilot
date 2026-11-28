@@ -3,6 +3,8 @@ package com.costpilot.aws.controller;
 import com.costpilot.aws.service.AwsRegionService;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.UUID;
+
 @RestController
 @RequestMapping("/api/aws/regions")
 public class AwsRegionController {
@@ -14,10 +16,10 @@ public class AwsRegionController {
     }
 
     @PostMapping("/sync")
-    public String syncRegions() {
+    public String syncRegions(@RequestParam UUID accountId) {
 
         int synchronizedCount =
-                awsRegionService.syncRegions();
+                awsRegionService.syncRegions(accountId);
 
         return "Synchronized " + synchronizedCount + " AWS regions";
     }

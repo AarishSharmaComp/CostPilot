@@ -1,6 +1,7 @@
 package com.costpilot.cost.service;
 
 import com.costpilot.aws.entity.AwsAccount;
+import com.costpilot.aws.service.AwsEc2ClientFactory;
 import com.costpilot.aws.repository.AwsAccountRepository;
 import com.costpilot.cost.entity.CostRecord;
 import com.costpilot.cost.repository.CostRecordRepository;
@@ -27,16 +28,16 @@ import java.util.UUID;
 @Service
 public class CostRecordService {
 
-    private final CostExplorerClient costExplorerClient;
+    private final AwsEc2ClientFactory awsEc2ClientFactory;
     private final CostRecordRepository costRecordRepository;
     private final AwsAccountRepository awsAccountRepository;
 
     public CostRecordService(
-            CostExplorerClient costExplorerClient,
+            AwsEc2ClientFactory awsEc2ClientFactory,
             CostRecordRepository costRecordRepository,
             AwsAccountRepository awsAccountRepository
     ) {
-        this.costExplorerClient = costExplorerClient;
+        this.awsEc2ClientFactory = awsEc2ClientFactory;
         this.costRecordRepository = costRecordRepository;
         this.awsAccountRepository = awsAccountRepository;
     }
@@ -78,8 +79,11 @@ public class CostRecordService {
                 .groupBy(serviceGroup, recordTypeGroup)
                 .build();
 
-        GetCostAndUsageResponse response =
-                costExplorerClient.getCostAndUsage(request);
+        GetCostAndUsageResponse response;
+        try (CostExplorerClient costExplorerClient =
+                     awsEc2ClientFactory.createCostExplorerClient(awsAccount)) {
+            response = costExplorerClient.getCostAndUsage(request);
+        }
 
         /*
          * Replace only previously synchronized aggregate records

@@ -26,6 +26,7 @@ public interface CostRecordRepository
             LocalDate startDate,
             LocalDate endDate
     );
+    
 
     @Modifying
     @Transactional

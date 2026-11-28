@@ -14,6 +14,15 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.DescribeInstancesRequest;
 import software.amazon.awssdk.services.ec2.model.Instance;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.core.JsonProcessingException;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.costpilot.aws.service.Ec2InstanceSpecificationService;
+
 import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
 
 import java.time.LocalDateTime;
@@ -29,6 +38,8 @@ public class AwsResourceSyncService {
     private final ResourceTagRepository resourceTagRepository;
     private final AwsEc2ClientFactory awsEc2ClientFactory;
     private final CloudTrailService cloudTrailService;
+    private final Ec2InstanceSpecificationService ec2InstanceSpecificationService;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
         public AwsResourceSyncService(
                 AwsAccountRepository awsAccountRepository,
@@ -36,7 +47,8 @@ public class AwsResourceSyncService {
                 AwsResourceRepository awsResourceRepository,
                 ResourceTagRepository resourceTagRepository,
                 AwsEc2ClientFactory awsEc2ClientFactory,
-                CloudTrailService cloudTrailService
+                CloudTrailService cloudTrailService,
+                Ec2InstanceSpecificationService ec2InstanceSpecificationService
         ) {
         this.awsAccountRepository = awsAccountRepository;
         this.awsRegionRepository = awsRegionRepository;
@@ -44,6 +56,7 @@ public class AwsResourceSyncService {
         this.resourceTagRepository = resourceTagRepository;
         this.awsEc2ClientFactory = awsEc2ClientFactory;
         this.cloudTrailService = cloudTrailService;
+        this.ec2InstanceSpecificationService = ec2InstanceSpecificationService;
         }
 
     @Transactional
@@ -65,10 +78,10 @@ public class AwsResourceSyncService {
         String regionCode = awsRegion.getCode();
 
         Ec2Client ec2Client =
-                awsEc2ClientFactory.createClient(regionCode);
+                awsEc2ClientFactory.createClient(awsAccount, regionCode);
 
         CloudTrailClient cloudTrailClient =
-                awsEc2ClientFactory.createCloudTrailClient(regionCode);
+                awsEc2ClientFactory.createCloudTrailClient(awsAccount, regionCode);
 
             try {
 
@@ -145,6 +158,69 @@ public class AwsResourceSyncService {
 
                             resource.setTerraformAddress(null);
 
+                            // Fetch AWS EC2 instance specifications
+var specification =
+        ec2InstanceSpecificationService.getInstanceSpecification(
+                awsAccount,
+                regionCode,
+                instance.instanceTypeAsString()
+        );
+
+// Preserve existing metadata
+Map<String, Object> metadata = new LinkedHashMap<>();
+
+if (resource.getMetadata() != null
+        && !resource.getMetadata().isBlank()) {
+
+    try {
+        metadata = objectMapper.readValue(
+                resource.getMetadata(),
+                new TypeReference<Map<String, Object>>() {}
+        );
+    } catch (JsonProcessingException e) {
+        throw new IllegalStateException(
+                "Failed to read existing EC2 resource metadata",
+                e
+        );
+    }
+}
+
+// Store EC2 specifications
+Map<String, Object> ec2Specifications = new LinkedHashMap<>();
+
+ec2Specifications.put(
+        "vCPUs",
+        ec2InstanceSpecificationService.getVCpuCount(specification)
+);
+
+ec2Specifications.put(
+        "memoryGiB",
+        ec2InstanceSpecificationService.getMemoryInGiB(specification)
+);
+
+ec2Specifications.put(
+        "supportedArchitectures",
+        ec2InstanceSpecificationService.getSupportedArchitectures(specification)
+);
+
+ec2Specifications.put(
+        "instanceFamily",
+        ec2InstanceSpecificationService.getInstanceFamily(specification)
+);
+
+metadata.put("ec2Specifications", ec2Specifications);
+
+try {
+    resource.setMetadata(
+            objectMapper.writeValueAsString(metadata)
+    );
+} catch (JsonProcessingException e) {
+    throw new RuntimeException(
+            "Failed to serialize EC2 specifications",
+            e
+    );
+}
+
                             if (instance.launchTime() != null) {
 
                                 resource.setLaunchTime(
@@ -154,8 +230,6 @@ public class AwsResourceSyncService {
                                         )
                                 );
                             }
-
-                            resource.setMetadata("{}");
 
                             LocalDateTime now =
                                     LocalDateTime.now();

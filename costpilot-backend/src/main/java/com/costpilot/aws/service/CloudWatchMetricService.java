@@ -85,6 +85,7 @@ public class CloudWatchMetricService {
 
 try (CloudWatchClient regionalCloudWatchClient =
              awsEc2ClientFactory.createCloudWatchClient(
+                     resource.getAwsAccount(),
                      resource.getRegion().getCode()
              )) {
 

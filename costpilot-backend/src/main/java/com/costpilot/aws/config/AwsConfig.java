@@ -1,25 +1,31 @@
 package com.costpilot.aws.config;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.sts.StsClient;
 
 @Configuration
 public class AwsConfig {
 
     @Bean
-    public ProfileCredentialsProvider awsCredentialsProvider() {
+    public ProfileCredentialsProvider awsCredentialsProvider(
+            @Value("${costpilot.aws.source-profile:${AWS_PROFILE:costpilot}}")
+            String profileName
+    ) {
         return ProfileCredentialsProvider.builder()
-                .profileName("costpilot")
+                .profileName(profileName)
                 .build();
     }
 
     @Bean
-    public Ec2Client ec2Client(ProfileCredentialsProvider awsCredentialsProvider) {
-        return Ec2Client.builder()
-                .region(Region.AP_SOUTH_1)
+    public StsClient stsClient(
+            ProfileCredentialsProvider awsCredentialsProvider
+    ) {
+        return StsClient.builder()
+                .region(Region.US_EAST_1)
                 .credentialsProvider(awsCredentialsProvider)
                 .build();
     }
