@@ -12,6 +12,8 @@ public interface AwsResourceRepository extends JpaRepository<AwsResource, UUID> 
 
     List<AwsResource> findByAwsAccount_Id(UUID awsAccountId);
 
+    long countByAwsAccount_Id(UUID awsAccountId);
+
     Optional<AwsResource> findByAwsAccount_IdAndResourceId(
             UUID awsAccountId,
             String resourceId

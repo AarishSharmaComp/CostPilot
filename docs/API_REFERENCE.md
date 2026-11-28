@@ -17,10 +17,14 @@ The Java API defaults to `http://localhost:8080`. The Vite development proxy sen
 | POST | `/api/aws/accounts` | Create account; requires nonblank `accountId` and `name`; optional `roleArn`, `status`, `defaultRegion`. |
 | PUT | `/api/aws/accounts/{id}` | Update account using the create request shape. |
 | DELETE | `/api/aws/accounts/{id}` | Delete account. |
-| POST | `/api/aws/regions/sync` | Sync regions enabled for the configured AWS profile. |
+| GET | `/api/aws/regions?accountId={uuid}` | List discovered region configuration for one internal AWS account UUID. |
+| POST | `/api/aws/regions/sync?accountId={uuid}` | Discover available regions through the selected account's assumed role. On first discovery, only the account's configured `defaultRegion` is enabled when AWS returns it; other regions start disabled. Later discoveries preserve preferences for available regions and disable (but retain) mappings AWS omits. |
+| PUT | `/api/aws/regions/{regionCode}?accountId={uuid}` | Set `{ "enabled": true|false }` for one discovered region in the selected account. |
 | POST | `/api/aws/accounts/{accountId}/sync` | Sync EC2 inventory and CloudTrail lifecycle evidence for a database account UUID. |
 
-The stored account `roleArn` does not currently affect AWS credentials.
+Region listing, discovery, and configuration are account-scoped. Discovery uses the selected account's assumed role and sends `DescribeRegions` to that account's configured `defaultRegion`; if none is configured, the historical `ap-south-1` endpoint is used as a fallback. The fallback is only an API endpoint choice and does not change which regions are enabled. These business endpoints remain ADMIN-only; POST and PUT requests retain the existing CSRF requirement.
+
+AWS clients use the selected account's stored `roleArn` through the existing STS AssumeRole credential provider.
 
 ## Resources and metrics
 
@@ -38,19 +42,19 @@ The stored account `roleArn` does not currently affect AWS credentials.
 | Method | Route | Behavior |
 |---|---|---|
 | POST | `/api/aws/costs/sync/{accountId}` | Sync Cost Explorer aggregate records, associated to the internal account UUID. |
-| GET | `/api/aws/costs` | List stored cost records across accounts. |
+| GET | `/api/aws/costs?accountId={uuid}` | List stored cost records for the selected account. |
 | GET | `/api/aws/costs/account/{accountId}` | List cost rows for account UUID. |
-| GET | `/api/aws/costs/summary` | Global gross, credits, tax, net, currency and row count. |
-| GET | `/api/aws/costs/service-breakdown` | Global positive Usage totals grouped by service. |
-| GET | `/api/aws/costs/trend?days=30` | Daily gross Usage series; `days` accepts 7, 30, or 90. |
-| GET | `/api/aws/costs/trend?currentMonth=true` | Current-month daily gross Usage series. |
-| GET | `/api/aws/costs/monthly-usage` | Current calendar month's positive Usage sum. |
-| GET | `/api/aws/costs/gross-usage?days=30` | Positive Usage sum for 7, 30, or 90 days. |
+| GET | `/api/aws/costs/summary?accountId={uuid}` | Selected-account gross, credits, tax, net, currency and row count. |
+| GET | `/api/aws/costs/service-breakdown?accountId={uuid}` | Selected-account positive Usage totals grouped by service. |
+| GET | `/api/aws/costs/trend?accountId={uuid}&days=30` | Selected-account daily gross Usage series; `days` accepts 7, 30, or 90. |
+| GET | `/api/aws/costs/trend?accountId={uuid}&currentMonth=true` | Selected-account current-month daily gross Usage series. |
+| GET | `/api/aws/costs/monthly-usage?accountId={uuid}` | Selected-account current-month positive Usage amount and currency. |
+| GET | `/api/aws/costs/gross-usage?accountId={uuid}&days=30` | Selected-account positive Usage amount and currency for 7, 30, or 90 days. |
 | GET | `/api/aws/costs/recent` | Live Cost Explorer recent costs grouped by service (string rows). |
-| GET | `/api/aws/costs/forecast` | Live actual month-to-date, remaining forecast, projected total, and a hard-coded USD currency. |
-| GET | `/api/dashboard` | Global dashboard aggregation; savings values are currently zero. |
+| GET | `/api/aws/costs/forecast?accountId={uuid}` | Live actual month-to-date, remaining forecast, projected total, and Cost Explorer currency for one account. |
+| GET | `/api/dashboard?accountId={uuid}` | Dashboard aggregation for one selected account; savings values are currently zero. |
 
-Trend/summary routes do not accept an account UUID. Cost Explorer sync does not filter results to the requested account.
+All dashboard and analytics routes require an account UUID and query rows through the account relationship. A missing account returns 404. Monetary amount endpoints return `{ "amount": ..., "currency": ... }`; they do not assume USD when no currency is present. Analytics return 409 if records for the selected period contain multiple currencies or an amount without a currency. No unscoped global analytics endpoint is exposed.
 
 ## Recommendations
 

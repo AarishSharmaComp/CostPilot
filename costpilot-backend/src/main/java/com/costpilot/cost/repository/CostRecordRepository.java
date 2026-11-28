@@ -22,24 +22,16 @@ public interface CostRecordRepository
             LocalDate endDate
     );
 
-    List<CostRecord> findByBillingDateBetween(
-            LocalDate startDate,
-            LocalDate endDate
-    );
-    
-
     @Modifying
     @Transactional
     @Query("""
         DELETE FROM CostRecord c
         WHERE c.awsAccount.id = :accountId
-          AND c.billingDate >= :startDate
-          AND c.billingDate < :endDate
+          AND c.billingDate = :billingDate
           AND c.resource IS NULL
         """)
-    int deleteSyncedCostRecords(
+    int deleteSyncedCostRecordsForDate(
             @Param("accountId") UUID accountId,
-            @Param("startDate") LocalDate startDate,
-            @Param("endDate") LocalDate endDate
+            @Param("billingDate") LocalDate billingDate
     );
-}       
+}

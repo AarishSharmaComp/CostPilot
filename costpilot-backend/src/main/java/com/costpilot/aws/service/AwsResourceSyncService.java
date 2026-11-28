@@ -1,15 +1,18 @@
 package com.costpilot.aws.service;
 
 import com.costpilot.aws.entity.AwsAccount;
+import com.costpilot.aws.entity.AwsAccountRegion;
 import com.costpilot.aws.entity.AwsRegion;
 import com.costpilot.aws.entity.AwsResource;
 import com.costpilot.aws.entity.ResourceTag;
 import com.costpilot.aws.repository.AwsAccountRepository;
-import com.costpilot.aws.repository.AwsRegionRepository;
+import com.costpilot.aws.repository.AwsAccountRegionRepository;
 import com.costpilot.aws.repository.AwsResourceRepository;
 import com.costpilot.aws.repository.ResourceTagRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.DescribeInstancesRequest;
 import software.amazon.awssdk.services.ec2.model.Instance;
@@ -33,7 +36,7 @@ import java.util.UUID;
 public class AwsResourceSyncService {
 
     private final AwsAccountRepository awsAccountRepository;
-    private final AwsRegionRepository awsRegionRepository;
+    private final AwsAccountRegionRepository awsAccountRegionRepository;
     private final AwsResourceRepository awsResourceRepository;
     private final ResourceTagRepository resourceTagRepository;
     private final AwsEc2ClientFactory awsEc2ClientFactory;
@@ -43,7 +46,7 @@ public class AwsResourceSyncService {
 
         public AwsResourceSyncService(
                 AwsAccountRepository awsAccountRepository,
-                AwsRegionRepository awsRegionRepository,
+                AwsAccountRegionRepository awsAccountRegionRepository,
                 AwsResourceRepository awsResourceRepository,
                 ResourceTagRepository resourceTagRepository,
                 AwsEc2ClientFactory awsEc2ClientFactory,
@@ -51,7 +54,7 @@ public class AwsResourceSyncService {
                 Ec2InstanceSpecificationService ec2InstanceSpecificationService
         ) {
         this.awsAccountRepository = awsAccountRepository;
-        this.awsRegionRepository = awsRegionRepository;
+        this.awsAccountRegionRepository = awsAccountRegionRepository;
         this.awsResourceRepository = awsResourceRepository;
         this.resourceTagRepository = resourceTagRepository;
         this.awsEc2ClientFactory = awsEc2ClientFactory;
@@ -63,17 +66,27 @@ public class AwsResourceSyncService {
     public int syncEc2Resources(UUID awsAccountId) {
 
         AwsAccount awsAccount = awsAccountRepository.findById(awsAccountId)
-                .orElseThrow(() -> new RuntimeException("AWS account not found"));
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "AWS account not found"
+                ));
 
-        var activeRegions = awsRegionRepository.findByActiveTrue();
+        var activeRegions = awsAccountRegionRepository
+                .findByAwsAccount_IdAndEnabledTrueOrderByAwsRegion_Code(awsAccountId);
 
         if (activeRegions.isEmpty()) {
-            throw new RuntimeException("No active AWS regions found");
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "No enabled AWS regions are configured for this account. "
+                            + "Discover and enable regions before synchronizing resources."
+            );
         }
 
         int synchronizedCount = 0;
 
-        for (AwsRegion awsRegion : activeRegions) {
+        for (AwsAccountRegion accountRegion : activeRegions) {
+
+        AwsRegion awsRegion = accountRegion.getAwsRegion();
 
         String regionCode = awsRegion.getCode();
 

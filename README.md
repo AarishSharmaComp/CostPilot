@@ -88,7 +88,7 @@ Solid lines exist today; dashed lines are planned. The backend follows a Control
 | Method | Endpoint | Purpose |
 |---|---|---|
 | `GET` | `/api/health` | Backend liveness check |
-| `GET` | `/api/aws/costs` | List stored cost records |
+| `GET` | `/api/aws/costs?accountId={uuid}` | List stored cost records for one AWS account |
 | `POST` | `/api/aws/costs/sync/{accountId}` | Pull cost data from AWS for an account |
 
 The backend also exposes endpoints for AWS accounts, region sync, resources, CloudWatch metrics, dashboard data, and recommendations with evidence. Import the Postman collection in `.postman/` to explore them.

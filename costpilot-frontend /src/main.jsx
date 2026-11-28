@@ -20,7 +20,7 @@ import { api } from "./api.js";
 
 const emptyDashboard = {
   totalCost: 0,
-  currency: "USD",
+  currency: null,
   resourceCount: 0,
   potentialSavings: 0,
   realizedSavings: 0,
@@ -32,7 +32,7 @@ const emptyCostForecast = {
   actualMonthToDateCost: 0,
   remainingForecast: 0,
   forecastedMonthEndCost: 0,
-  currency: "USD",
+  currency: null,
 };
 
 
@@ -51,16 +51,17 @@ function normalizeRisk(value) {
   return ["low", "medium", "high"].includes(risk) ? risk : "low";
 }
 
-function formatMoneyValue(value, currency = "USD") {
+function formatMoneyValue(value, currency) {
   const amount = Number(value || 0);
+  if (!currency) return `${amount.toFixed(2)} (currency unavailable)`;
   try {
     return new Intl.NumberFormat("en-IN", {
       style: "currency",
-      currency: currency || "USD",
+      currency,
       maximumFractionDigits: 2,
     }).format(amount);
   } catch {
-    return `${currency || "USD"} ${amount.toFixed(2)}`;
+    return `${currency} ${amount.toFixed(2)}`;
   }
 }
 
@@ -71,7 +72,7 @@ function requestErrorMessage(error, fallback) {
   return error?.message || fallback;
 }
 
-function money(n, currency = "USD") {
+function money(n, currency) {
   return formatMoneyValue(n, currency);
 }
 
@@ -357,7 +358,7 @@ const forecastedMonthEnd = Math.max(
         <KPI
           icon={TrendingUp}
           label="Forecasted month-end"
-          value={forecastLoading ? "Loading..." : money(forecastedMonthEnd, currency)}
+          value={forecastLoading ? "Loading..." : money(forecastedMonthEnd, costForecast?.currency || currency)}
           note="AWS Cost Explorer forecast"
         />
         <KPI
@@ -529,7 +530,7 @@ function Recommendations({ recs, openRec, currency }) {
   );
 }
 
-function Resources({ resources, navigate, openResource, onSync, syncing }) {
+function Resources({ resources, navigate, openResource, onSync, syncing, currency }) {
   const [query, setQuery] = useState("");
   const [type, setType] = useState("All");
 
@@ -585,7 +586,7 @@ function Resources({ resources, navigate, openResource, onSync, syncing }) {
                   <td>{r.region}</td>
                   <td><span className={`env ${String(r.env).toLowerCase()}`}>{r.env}</span></td>
                   <td>{r.cpu !== null ? `${r.cpu}% CPU` : "—"}</td>
-                  <td>{money(r.cost)}</td>
+                  <td>{money(r.cost, currency)}</td>
                   <td><span className={`status ${String(r.status).toLowerCase()}`}>{r.status}</span></td>
                 </tr>
               ))}
@@ -801,17 +802,24 @@ function Approvals({ recs, openRec, currency }) {
   );
 }
 
-function Forecast({ dashboard, currency }) {
-  const normalizedCostTrend = normalizeTrend(costTrend);
-  const current = Number(dashboard.totalCost || 0);
+function Forecast({ dashboard, currency, costForecast, forecastLoading }) {
+  const forecastCurrency = costForecast?.currency || currency;
+  const current = Number(
+    costForecast?.actualMonthToDateCost ?? dashboard.monthlyUsage ?? 0
+  );
+  const forecastedMonthEnd = Number(costForecast?.forecastedMonthEndCost || 0);
+  const costTrend = (dashboard.costTrend || []).map((item) => ({
+    month: item.date,
+    actual: Number(item.totalCost || 0),
+  }));
 
   return (
     <>
       <PageHeader eyebrow="FINOPS" title="Cost forecast" subtitle="Projected spend versus current trajectory and optimization scenarios." />
       <div className="forecast-hero card">
-        <div><small>Current spend</small><strong>{money(current, currency)}</strong></div>
+        <div><small>Current spend</small><strong>{money(current, forecastCurrency)}</strong></div>
         <div className="forecast-arrow">→</div>
-        <div><small>Forecast</small><strong>—</strong></div>
+        <div><small>Month-end forecast</small><strong>{forecastLoading ? "Loading..." : costForecast?.currency ? money(forecastedMonthEnd, forecastCurrency) : "Unavailable"}</strong></div>
         <div className="budget"><small>Budget</small><strong>—</strong><span>Budget API not connected yet</span></div>
       </div>
       <Panel title="Cost trajectory">
@@ -839,8 +847,8 @@ function Forecast({ dashboard, currency }) {
         <div>
           <b>Backend status</b>
           <p>
-            Forecast records are not exposed by the current Spring Boot API yet.
-            The page now uses real Cost Explorer trend data instead of fabricated forecast numbers.
+            Forecast and current spend use the selected account's AWS Cost Explorer response.
+            The trend chart uses that account's synchronized cost records.
           </p>
         </div>
       </div>
@@ -937,6 +945,13 @@ function Topbar({
   accountLabel,
   region,
   setRegion,
+  regions,
+  regionsLoading,
+  regionsError,
+  regionSyncing,
+  regionUpdatingCode,
+  onSyncRegions,
+  onToggleRegion,
   period,
   setPeriod,
   user,
@@ -945,8 +960,13 @@ function Topbar({
   logoutError,
 }) {
   const [profileOpen, setProfileOpen] = useState(false);
+  const [regionManagerOpen, setRegionManagerOpen] = useState(false);
+  useEffect(() => setRegionManagerOpen(false), [account]);
   const displayName = [user?.firstName, user?.lastName].filter(Boolean).join(" ") || user?.email || "Account";
   const initials = displayName.trim().slice(0, 1).toUpperCase() || "U";
+  const enabledRegionOptions = regions
+    .filter((item) => item.enabled)
+    .map((item) => item.code);
 
   return (
     <header className="topbar">
@@ -957,11 +977,68 @@ function Topbar({
         setValue={setAccount}
         options={accountOptions.length ? accountOptions : [{ value: "", label: accountLabel }]}
       />
-      <Select
-        value={region}
-        setValue={setRegion}
-        options={["All regions", "ap-south-1", "us-east-1"]}
-      />
+      <div className="region-tools">
+        <Select
+          value={region}
+          setValue={setRegion}
+          options={["All regions", ...enabledRegionOptions]}
+        />
+        <button
+          className="icon-btn"
+          type="button"
+          aria-label="Manage regions for selected AWS account"
+          aria-haspopup="dialog"
+          aria-expanded={regionManagerOpen}
+          disabled={!account}
+          onClick={() => setRegionManagerOpen((open) => !open)}
+        >
+          <ListChecks size={17} />
+        </button>
+        {regionManagerOpen && (
+          <div className="region-manager" role="dialog" aria-label="AWS region configuration">
+            <div className="region-manager-head">
+              <div><strong>AWS regions</strong><small>{accountLabel}</small></div>
+              <button className="icon-btn" type="button" aria-label="Close region settings" onClick={() => setRegionManagerOpen(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <button
+              className="secondary-btn region-discover"
+              type="button"
+              onClick={onSyncRegions}
+              disabled={regionSyncing || regionsLoading}
+            >
+              <RefreshCw size={14} />
+              {regionSyncing ? "Discovering…" : "Discover regions"}
+            </button>
+            <p className="region-policy-note">
+              First discovery enables only this account’s configured default region, if AWS returns it.
+              Otherwise no region is enabled automatically. Newly available regions stay off until enabled here.
+            </p>
+            {regionsError && <p className="region-error" role="alert">{regionsError}</p>}
+            {regionsLoading ? (
+              <p className="region-empty">Loading this account’s regions…</p>
+            ) : regions.length === 0 ? (
+              <p className="region-empty">No regions discovered for this account yet.</p>
+            ) : (
+              <div className="region-list">
+                {regions.map((item) => (
+                  <label className="region-row" key={item.code}>
+                    <span><strong>{item.name}</strong><small>{item.code}</small></span>
+                    <input
+                      type="checkbox"
+                      checked={item.enabled}
+                      disabled={Boolean(regionUpdatingCode) || regionSyncing || regionsLoading}
+                      aria-label={`${item.enabled ? "Disable" : "Enable"} ${item.code}`}
+                      onChange={(event) => onToggleRegion(item, event.target.checked)}
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
       <Select
         value={period}
         setValue={setPeriod}
@@ -1437,6 +1514,11 @@ function App({ user, onLogout, logoutLoading, logoutError }) {
   const [accounts, setAccounts] = useState([]);
   const [accountId, setAccountId] = useState("");
   const [region, setRegion] = useState("All regions");
+  const [regionConfigurations, setRegionConfigurations] = useState([]);
+  const [regionConfigurationsLoading, setRegionConfigurationsLoading] = useState(false);
+  const [regionConfigurationsError, setRegionConfigurationsError] = useState("");
+  const [regionDiscoveryLoading, setRegionDiscoveryLoading] = useState(false);
+  const [regionUpdatingCode, setRegionUpdatingCode] = useState("");
   const [period, setPeriod] = useState("Last 30 days");
 
   const [dashboard, setDashboard] = useState(emptyDashboard);
@@ -1458,6 +1540,16 @@ const [forecastLoading, setForecastLoading] = useState(false);
   const [error, setError] = useState("");
   const [errorStatus, setErrorStatus] = useState(null);
 
+  const dashboardRequestSequence = useRef(0);
+  const costTrendRequestSequence = useRef(0);
+  const selectedCostRequestSequence = useRef(0);
+  const forecastRequestSequence = useRef(0);
+  const resourceDetailRequestSequence = useRef(0);
+  const regionRequestSequence = useRef(0);
+  const regionDiscoverySequence = useRef(0);
+  const regionUpdateSequence = useRef(0);
+  const activeAccountId = useRef(accountId);
+
   const showToast = (msg) => {
     setToast(msg);
     setTimeout(() => setToast(""), 3000);
@@ -1469,40 +1561,50 @@ const [forecastLoading, setForecastLoading] = useState(false);
   };
 
   const loadData = async (selectedAccountId = accountId) => {
+    const requestId = ++dashboardRequestSequence.current;
+    const isCurrentRequest = () => requestId === dashboardRequestSequence.current;
     setLoading(true);
     setError("");
     setErrorStatus(null);
 
     try {
-      const [
-        accountsData,
-        dashboardData,
-        costsData,
-        costSummaryData,
-      ] = await Promise.all([
-        api.getAccounts(),
-        api.getDashboard(),
-        api.getCosts(),
-        api.getCostSummary(),
-      ]);
-
+      const accountsData = await api.getAccounts();
+      if (!isCurrentRequest()) return;
       const resolvedAccounts = Array.isArray(accountsData) ? accountsData : [];
       setAccounts(resolvedAccounts);
 
       const resolvedAccountId =
         selectedAccountId ||
-        accountId ||
+        activeAccountId.current ||
         resolvedAccounts[0]?.id ||
         "";
 
-      if (!accountId && resolvedAccountId) {
+      if (!resolvedAccountId) {
+        setAccountId("");
+        setDashboard(emptyDashboard);
+        setCostTrend([]);
+        setSelectedPeriodCost(0);
+        setCostForecast(emptyCostForecast);
+        setResources([]);
+        setRecs([]);
+        setSelectedResource(null);
+        setSelectedResourceMetrics([]);
+        return;
+      }
+
+      if (activeAccountId.current !== resolvedAccountId) {
+        activeAccountId.current = resolvedAccountId;
         setAccountId(resolvedAccountId);
       }
 
-      const [resourcesData, recommendationsData] = await Promise.all([
-        api.getResources(resolvedAccountId || undefined),
-        api.getRecommendations(resolvedAccountId || undefined),
+      const [dashboardData, costsData, costSummaryData, resourcesData, recommendationsData] = await Promise.all([
+        api.getDashboard(resolvedAccountId),
+        api.getCosts(resolvedAccountId),
+        api.getCostSummary(resolvedAccountId),
+        api.getResources(resolvedAccountId),
+        api.getRecommendations(resolvedAccountId),
       ]);
+      if (!isCurrentRequest()) return;
 
       const rawResources = Array.isArray(resourcesData) ? resourcesData : [];
       const rawCosts = Array.isArray(costsData) ? costsData : [];
@@ -1533,6 +1635,7 @@ const [forecastLoading, setForecastLoading] = useState(false);
           );
         })
       );
+      if (!isCurrentRequest()) return;
 
       const resourceById = new Map(mappedResources.map((r) => [r.id, r]));
 
@@ -1556,6 +1659,7 @@ const [forecastLoading, setForecastLoading] = useState(false);
           );
         })
       );
+      if (!isCurrentRequest()) return;
 
       setDashboard({
         ...emptyDashboard,
@@ -1569,13 +1673,50 @@ const [forecastLoading, setForecastLoading] = useState(false);
       setAudit([]);
       setTfItems([]);
     } catch (err) {
-      console.error(err);
-      if (err.status !== 401) {
+      if (isCurrentRequest()) {
+        console.error(err);
+      }
+      if (isCurrentRequest() && err.status !== 401) {
         setErrorStatus(err.status || null);
         setError(requestErrorMessage(err, "Could not load CostPilot data."));
       }
     } finally {
-      setLoading(false);
+      if (isCurrentRequest()) setLoading(false);
+    }
+  };
+
+  const loadRegionConfigurations = async (selectedAccountId = accountId) => {
+    const requestId = ++regionRequestSequence.current;
+    const isCurrentRequest = () => requestId === regionRequestSequence.current
+      && activeAccountId.current === selectedAccountId;
+    if (!selectedAccountId) {
+      setRegionConfigurations([]);
+      setRegionConfigurationsError("");
+      setRegionConfigurationsLoading(false);
+      return [];
+    }
+
+    setRegionConfigurationsLoading(true);
+    setRegionConfigurationsError("");
+    try {
+      const data = await api.getRegions(selectedAccountId);
+      if (!isCurrentRequest()) return null;
+      const resolvedRegions = Array.isArray(data) ? data : [];
+      setRegionConfigurations(resolvedRegions);
+      if (region !== "All regions"
+          && !resolvedRegions.some((item) => item.enabled && item.code === region)) {
+        setRegion("All regions");
+      }
+      return resolvedRegions;
+    } catch (err) {
+      if (!isCurrentRequest()) return null;
+      setRegionConfigurations([]);
+      setRegionConfigurationsError(
+        requestErrorMessage(err, "Could not load regions for this AWS account.")
+      );
+      return null;
+    } finally {
+      if (isCurrentRequest()) setRegionConfigurationsLoading(false);
     }
   };
   const getDaysFromPeriod = (selectedPeriod) => {
@@ -1591,53 +1732,73 @@ const [forecastLoading, setForecastLoading] = useState(false);
       return 30;
   }
 };
-const loadCostTrend = async (days = costTrendDays) => {
+const loadCostTrend = async (days = costTrendDays, selectedAccountId = accountId) => {
+  const requestId = ++costTrendRequestSequence.current;
+  const isCurrentRequest = () => requestId === costTrendRequestSequence.current;
+  if (!selectedAccountId) {
+    setCostTrend([]);
+    setCostTrendLoading(false);
+    return;
+  }
   setCostTrendLoading(true);
 
   try {
     const currentMonth = days === 0;
 
-    const data = await api.getCostTrend(days, currentMonth);
+    const data = await api.getCostTrend(selectedAccountId, days, currentMonth);
+    if (!isCurrentRequest()) return;
 
     const normalizedData = Array.isArray(data)
       ? data.map((item) => ({
           date: item.date,
           month: item.date,
           actual: Number(item.totalCost || 0),
-          currency: item.currency || "USD",
+          currency: item.currency || null,
         }))
       : [];
 
     setCostTrend(normalizedData);
   } catch (err) {
+    if (!isCurrentRequest()) return;
     console.error("Failed to load cost trend:", err);
     setCostTrend([]);
     showToast(requestErrorMessage(err, "Could not load cost trend."));
   } finally {
-    setCostTrendLoading(false);
+    if (isCurrentRequest()) setCostTrendLoading(false);
   }
 };
-const loadSelectedPeriodCost = async (days = costTrendDays) => {
+const loadSelectedPeriodCost = async (days = costTrendDays, selectedAccountId = accountId) => {
+  const requestId = ++selectedCostRequestSequence.current;
+  const isCurrentRequest = () => requestId === selectedCostRequestSequence.current;
+  if (!selectedAccountId) {
+    setSelectedPeriodCost(0);
+    setCostLoading(false);
+    return;
+  }
   setCostLoading(true);
 
   try {
     let data;
 
     if (days === 0) {
-      data = await api.getMonthlyUsage();
+      data = await api.getMonthlyUsage(selectedAccountId);
     } else {
-      data = await api.getGrossUsage(days);
+      data = await api.getGrossUsage(selectedAccountId, days);
     }
 
-    setSelectedPeriodCost(Number(data ?? 0));
+    if (!isCurrentRequest()) return;
+    setSelectedPeriodCost(Number(data?.amount ?? 0));
   } catch (err) {
+    if (!isCurrentRequest()) return;
     console.error("Failed to load selected-period AWS cost:", err);
     showToast(requestErrorMessage(err, "Could not load AWS cost."));
   } finally {
-    setCostLoading(false);
+    if (isCurrentRequest()) setCostLoading(false);
   }
 };
 const loadCostForecast = async (selectedAccountId = accountId) => {
+  const requestId = ++forecastRequestSequence.current;
+  const isCurrentRequest = () => requestId === forecastRequestSequence.current;
   if (!selectedAccountId) {
     setCostForecast(emptyCostForecast);
     setForecastLoading(false);
@@ -1648,39 +1809,130 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
 
   try {
     const data = await api.getCostForecast(selectedAccountId);
+    if (!isCurrentRequest()) return;
 
     setCostForecast({
       actualMonthToDateCost: Number(data.actualMonthToDateCost || 0),
       remainingForecast: Number(data.remainingForecast || 0),
       forecastedMonthEndCost: Number(data.forecastedMonthEndCost || 0),
-      currency: data.currency || "USD",
+      currency: data.currency || null,
     });
   } catch (err) {
+    if (!isCurrentRequest()) return;
     console.error("Failed to load AWS forecast:", err);
+    setCostForecast(emptyCostForecast);
     showToast(requestErrorMessage(err, "Could not load AWS forecast."));
   } finally {
-    setForecastLoading(false);
+    if (isCurrentRequest()) setForecastLoading(false);
   }
 };
+
+  const handleRegionDiscovery = async () => {
+    if (!accountId) return;
+    const selectedAccountId = accountId;
+    const requestId = ++regionDiscoverySequence.current;
+    setRegionDiscoveryLoading(true);
+    setRegionConfigurationsError("");
+    try {
+      const result = await api.syncRegions(selectedAccountId);
+      if (activeAccountId.current !== selectedAccountId
+          || requestId !== regionDiscoverySequence.current) return;
+      const configurations = await loadRegionConfigurations(selectedAccountId);
+      if (configurations !== null
+          && activeAccountId.current === selectedAccountId
+          && requestId === regionDiscoverySequence.current) {
+        showToast(result || "AWS regions discovered.");
+      }
+    } catch (err) {
+      if (activeAccountId.current === selectedAccountId
+          && requestId === regionDiscoverySequence.current) {
+        setRegionConfigurationsError(
+          requestErrorMessage(err, "Could not discover AWS regions for this account.")
+        );
+      }
+    } finally {
+      if (activeAccountId.current === selectedAccountId
+          && requestId === regionDiscoverySequence.current) {
+        setRegionDiscoveryLoading(false);
+      }
+    }
+  };
+
+  const handleRegionToggle = async (item, enabled) => {
+    if (!accountId || regionUpdatingCode) return;
+    const selectedAccountId = accountId;
+    const requestId = ++regionUpdateSequence.current;
+    const isCurrentRequest = () => activeAccountId.current === selectedAccountId
+      && regionUpdateSequence.current === requestId;
+    setRegionUpdatingCode(item.code);
+    setRegionConfigurationsError("");
+    try {
+      const updated = await api.updateRegion(selectedAccountId, item.code, enabled);
+      if (!isCurrentRequest()) return;
+      setRegionConfigurations((current) => current.map((configuredRegion) =>
+        configuredRegion.code === updated.code ? updated : configuredRegion
+      ));
+      if (!enabled && region === item.code) setRegion("All regions");
+    } catch (err) {
+      if (isCurrentRequest()) {
+        setRegionConfigurationsError(
+          requestErrorMessage(err, "Could not update this account’s region configuration.")
+        );
+      }
+    } finally {
+      if (isCurrentRequest()) setRegionUpdatingCode("");
+    }
+  };
 
   useEffect(() => {
     loadData();
   }, []);
   useEffect(() => {
+    loadRegionConfigurations(accountId);
+  }, [accountId]);
+  useEffect(() => {
     loadCostForecast(accountId);
   }, [accountId]);
 
   useEffect(() => {
-  const days = getDaysFromPeriod(period);
+    const days = getDaysFromPeriod(period);
 
-  setCostTrendDays(days);
+    setCostTrendDays(days);
 
-  loadCostTrend(days);
-  loadSelectedPeriodCost(days);
-}, [period]);
+    loadCostTrend(days, accountId);
+    loadSelectedPeriodCost(days, accountId);
+  }, [period, accountId]);
 
   const handleAccountChange = async (nextAccountId) => {
+    if (!nextAccountId || nextAccountId === activeAccountId.current) return;
+    activeAccountId.current = nextAccountId;
+    costTrendRequestSequence.current++;
+    selectedCostRequestSequence.current++;
+    forecastRequestSequence.current++;
+    dashboardRequestSequence.current++;
     setAccountId(nextAccountId);
+    setPage("Dashboard");
+    setLoading(true);
+    setError("");
+    setErrorStatus(null);
+    setDashboard(emptyDashboard);
+    setCostTrend([]);
+    setSelectedPeriodCost(0);
+    setCostForecast(emptyCostForecast);
+    setResources([]);
+    setRecs([]);
+    setSelectedResource(null);
+    setSelectedResourceMetrics([]);
+    resourceDetailRequestSequence.current++;
+    regionRequestSequence.current++;
+    regionDiscoverySequence.current++;
+    regionUpdateSequence.current++;
+    setRegionConfigurations([]);
+    setRegionConfigurationsError("");
+    setRegionConfigurationsLoading(false);
+    setRegionDiscoveryLoading(false);
+    setRegionUpdatingCode("");
+    setRegion("All regions");
     await loadData(nextAccountId);
   };
 
@@ -1691,16 +1943,34 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
     }
 
     setSyncing(true);
+    const syncingAccountId = accountId;
+    const regionSyncRequestId = ++regionDiscoverySequence.current;
+    setRegionDiscoveryLoading(true);
     try {
-      await api.syncRegions(accountId);
-      const result = await api.syncAccount(accountId);
-      showToast(result || "AWS synchronization completed.");
-      await loadData(accountId);
+      await api.syncRegions(syncingAccountId);
+      if (activeAccountId.current !== syncingAccountId
+          || regionSyncRequestId !== regionDiscoverySequence.current) return;
+      await loadRegionConfigurations(syncingAccountId);
+      if (activeAccountId.current !== syncingAccountId) return;
+      if (regionSyncRequestId === regionDiscoverySequence.current) {
+        setRegionDiscoveryLoading(false);
+      }
+      const result = await api.syncAccount(syncingAccountId);
+      if (activeAccountId.current === syncingAccountId) {
+        showToast(result || "AWS synchronization completed.");
+        await loadData(syncingAccountId);
+      }
     } catch (err) {
       console.error(err);
-      showToast(requestErrorMessage(err, "AWS synchronization failed."));
+      if (activeAccountId.current === syncingAccountId) {
+        showToast(requestErrorMessage(err, "AWS synchronization failed."));
+      }
     } finally {
       setSyncing(false);
+      if (activeAccountId.current === syncingAccountId
+          && regionSyncRequestId === regionDiscoverySequence.current) {
+        setRegionDiscoveryLoading(false);
+      }
     }
   };
 
@@ -1710,28 +1980,42 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
       return;
     }
 
+    const generatingAccountId = accountId;
     try {
-      const result = await api.generateRecommendations(accountId);
-      showToast(result || "Recommendation generation completed.");
-      await loadData(accountId);
+      const result = await api.generateRecommendations(generatingAccountId);
+      if (activeAccountId.current === generatingAccountId) {
+        showToast(result || "Recommendation generation completed.");
+        await loadData(generatingAccountId);
+      }
     } catch (err) {
       console.error(err);
-      showToast(requestErrorMessage(err, "Recommendation generation failed."));
+      if (activeAccountId.current === generatingAccountId) {
+        showToast(requestErrorMessage(err, "Recommendation generation failed."));
+      }
     }
   };
 
   const openResource = async (resource) => {
-    setSelectedResource(resource);
+    const requestId = ++resourceDetailRequestSequence.current;
+    const selectedAccountId = accountId;
     setSelectedResourceMetrics([]);
 
     try {
       const metrics = await api.getResourceMetrics(resource.id);
+      if (requestId !== resourceDetailRequestSequence.current
+          || activeAccountId.current !== selectedAccountId) return;
+      setSelectedResource(resource);
       setSelectedResourceMetrics(Array.isArray(metrics) ? metrics : []);
     } catch (err) {
+      if (requestId !== resourceDetailRequestSequence.current
+          || activeAccountId.current !== selectedAccountId) return;
+      setSelectedResource(resource);
       console.error(err);
       showToast(requestErrorMessage(err, "Could not load resource metrics."));
     }
 
+    if (requestId !== resourceDetailRequestSequence.current
+        || activeAccountId.current !== selectedAccountId) return;
     navigate("Resource Detail");
   };
 
@@ -1756,7 +2040,7 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
     label: account.name || account.accountId,
   }));
 
-  const currency = dashboard.currency || "USD";
+  const currency = dashboard.currency;
 
   return (
     <div className="app-shell">
@@ -1778,6 +2062,13 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
           accountLabel={selectedAccount?.name || selectedAccount?.accountId || "No account"}
           region={region}
           setRegion={setRegion}
+          regions={regionConfigurations}
+          regionsLoading={regionConfigurationsLoading}
+          regionsError={regionConfigurationsError}
+          regionSyncing={regionDiscoveryLoading}
+          regionUpdatingCode={regionUpdatingCode}
+          onSyncRegions={handleRegionDiscovery}
+          onToggleRegion={handleRegionToggle}
           period={period}
           setPeriod={setPeriod}
           user={user}
@@ -1840,6 +2131,7 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
               openResource={openResource}
               onSync={handleSync}
               syncing={syncing}
+              currency={currency}
             />
           )}
 
@@ -1881,7 +2173,12 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
           )}
 
           {!loading && page === "Forecast" && (
-            <Forecast dashboard={dashboard} currency={currency} />
+            <Forecast
+              dashboard={dashboard}
+              currency={currency}
+              costForecast={costForecast}
+              forecastLoading={forecastLoading}
+            />
           )}
 
           {!loading && page === "Audit Log" && (

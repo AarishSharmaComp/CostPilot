@@ -1,6 +1,7 @@
 package com.costpilot.aws.service;
 
 import com.costpilot.aws.entity.AwsAccount;
+import com.costpilot.aws.dto.CostForecastResponse;
 import com.costpilot.aws.repository.AwsAccountRepository;
 import org.springframework.stereotype.Service;
 import software.amazon.awssdk.services.costexplorer.CostExplorerClient;
@@ -19,9 +20,13 @@ import software.amazon.awssdk.services.costexplorer.model.Granularity;
 import software.amazon.awssdk.services.costexplorer.model.Metric;
 
 import java.time.LocalDate;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class CostExplorerService {
@@ -94,97 +99,108 @@ public class CostExplorerService {
 
         return results;
     }
-    public double getCurrentMonthForecast(UUID awsAccountId) {
+    public CostForecastResponse getCurrentMonthForecast(UUID awsAccountId) {
+        AwsAccount account = getAccount(awsAccountId);
+        LocalDate today = LocalDate.now();
 
-    AwsAccount account = getAccount(awsAccountId);
+        GetCostAndUsageRequest actualRequest = GetCostAndUsageRequest.builder()
+                .timePeriod(DateInterval.builder()
+                        .start(today.withDayOfMonth(1).toString())
+                        .end(today.plusDays(1).toString())
+                        .build())
+                .granularity(Granularity.MONTHLY)
+                .metrics("UnblendedCost")
+                .build();
 
-    LocalDate today = LocalDate.now();
+        GetCostForecastRequest forecastRequest = GetCostForecastRequest.builder()
+                .timePeriod(DateInterval.builder()
+                        .start(today.toString())
+                        .end(today.plusMonths(1).withDayOfMonth(1).toString())
+                        .build())
+                .metric(Metric.UNBLENDED_COST)
+                .granularity(Granularity.MONTHLY)
+                .build();
 
-    LocalDate startDate = today;
+        BigDecimal actualCost = BigDecimal.ZERO;
+        String actualCurrency = null;
+        BigDecimal remainingForecast;
+        String forecastCurrency;
+        try (CostExplorerClient costExplorerClient =
+                     awsEc2ClientFactory.createCostExplorerClient(account)) {
+            GetCostAndUsageResponse actualResponse =
+                    costExplorerClient.getCostAndUsage(actualRequest);
+            for (ResultByTime result : actualResponse.resultsByTime()) {
+                MetricValue value = result.total().get("UnblendedCost");
+                if (value == null || value.amount() == null) {
+                    continue;
+                }
+                String unit = normalizeCurrency(value.unit());
+                if (unit == null) {
+                    throw currencyUnavailable();
+                }
+                if (actualCurrency != null && !actualCurrency.equals(unit)) {
+                    throw currenciesDiffer();
+                }
+                actualCurrency = unit;
+                BigDecimal amount = new BigDecimal(value.amount());
+                if (amount.signum() > 0) {
+                    actualCost = actualCost.add(amount);
+                }
+            }
 
-LocalDate endDate = today.plusMonths(1)
-        .withDayOfMonth(1);
+            GetCostForecastResponse forecastResponse =
+                    costExplorerClient.getCostForecast(forecastRequest);
+            MetricValue forecastValue = forecastResponse.total();
+            if (forecastValue == null || forecastValue.amount() == null) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_GATEWAY,
+                        "Cost Explorer returned no forecast amount"
+                );
+            }
+            forecastCurrency = normalizeCurrency(forecastValue.unit());
+            if (forecastCurrency == null) {
+                throw currencyUnavailable();
+            }
+            remainingForecast = new BigDecimal(forecastValue.amount());
+        }
 
-    GetCostForecastRequest request =
-            GetCostForecastRequest.builder()
-                    .timePeriod(
-                            DateInterval.builder()
-                                    .start(startDate.toString())
-                                    .end(endDate.toString())
-                                    .build()
-                    )
-                    .metric(Metric.UNBLENDED_COST)
-                    .granularity(Granularity.MONTHLY)
-                    .build();
-
-    GetCostForecastResponse response;
-    try (CostExplorerClient costExplorerClient =
-                 awsEc2ClientFactory.createCostExplorerClient(account)) {
-        response = costExplorerClient.getCostForecast(request);
-    }
-
-    return Double.parseDouble(
-            response.total().amount()
-    );
-}
-public double getCurrentMonthActualCost(UUID awsAccountId) {
-
-    AwsAccount account = getAccount(awsAccountId);
-
-    LocalDate today = LocalDate.now();
-
-    LocalDate startDate = today.withDayOfMonth(1);
-
-    GetCostAndUsageRequest request =
-            GetCostAndUsageRequest.builder()
-                    .timePeriod(
-                            DateInterval.builder()
-                                    .start(startDate.toString())
-                                    .end(today.plusDays(1).toString())
-                                    .build()
-                    )
-                    .granularity(Granularity.MONTHLY)
-                    .metrics("UnblendedCost")
-                    .build();
-
-    GetCostAndUsageResponse response;
-    try (CostExplorerClient costExplorerClient =
-                 awsEc2ClientFactory.createCostExplorerClient(account)) {
-        response = costExplorerClient.getCostAndUsage(request);
-    }
-//             System.out.println("AWS ACTUAL COST RESPONSE:");
-// System.out.println(response.resultsByTime());
-
-//     System.out.println("AWS MONTHLY TOTAL:");
-// System.out.println(
-//         response.resultsByTime()
-//                 .stream()
-//                 .map(result -> result.total().toString())
-//                 .toList()
-// );
-                    System.out.println("COST RESULTS:");
-
-for (ResultByTime result : response.resultsByTime()) {
-    System.out.println("Period: " + result.timePeriod());
-
-    result.total().forEach((metric, value) -> {
-        System.out.println(
-                metric + " = " + value.amount() + " " + value.unit()
+        if (actualCurrency != null && !actualCurrency.equals(forecastCurrency)) {
+            throw currenciesDiffer();
+        }
+        BigDecimal projectedCost = actualCost.add(remainingForecast);
+        return new CostForecastResponse(
+                actualCost,
+                remainingForecast,
+                projectedCost,
+                forecastCurrency
         );
-    });
-}
+    }
 
-    return response.resultsByTime().stream()
-    .flatMap(result -> result.total().values().stream())
-    .mapToDouble(value -> Double.parseDouble(value.amount()))
-    .filter(amount -> amount > 0)
-    .sum();
-}
+    private String normalizeCurrency(String currency) {
+        return currency == null || currency.isBlank()
+                ? null
+                : currency.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private ResponseStatusException currencyUnavailable() {
+        return new ResponseStatusException(
+                HttpStatus.CONFLICT,
+                "Cost Explorer did not provide a currency for this account"
+        );
+    }
+
+    private ResponseStatusException currenciesDiffer() {
+        return new ResponseStatusException(
+                HttpStatus.CONFLICT,
+                "Cost Explorer returned different currencies for this account"
+        );
+    }
 
     private AwsAccount getAccount(UUID awsAccountId) {
         return awsAccountRepository.findById(awsAccountId)
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "AWS account not found: " + awsAccountId
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "AWS account not found"
                 ));
     }
 }

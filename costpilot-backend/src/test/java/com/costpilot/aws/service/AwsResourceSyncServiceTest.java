@@ -1,14 +1,17 @@
 package com.costpilot.aws.service;
 
 import com.costpilot.aws.entity.AwsAccount;
+import com.costpilot.aws.entity.AwsAccountRegion;
 import com.costpilot.aws.entity.AwsRegion;
 import com.costpilot.aws.entity.AwsResource;
 import com.costpilot.aws.repository.AwsAccountRepository;
-import com.costpilot.aws.repository.AwsRegionRepository;
+import com.costpilot.aws.repository.AwsAccountRegionRepository;
 import com.costpilot.aws.repository.AwsResourceRepository;
 import com.costpilot.aws.repository.ResourceTagRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
@@ -70,6 +73,8 @@ class AwsResourceSyncServiceTest {
         int syncedCount = fixture.syncService.syncEc2Resources(ACCOUNT_ID);
 
         assertEquals(1, syncedCount);
+        verify(fixture.accountRegionRepository)
+                .findByAwsAccount_IdAndEnabledTrueOrderByAwsRegion_Code(ACCOUNT_ID);
         verify(fixture.resourceRepository).save(existingResource);
 
         JsonNode metadata = objectMapper.readTree(existingResource.getMetadata());
@@ -126,9 +131,32 @@ class AwsResourceSyncServiceTest {
         verify(fixture.accountRepository, never()).save(any(AwsAccount.class));
     }
 
+    @Test
+    void syncFailsClearlyWhenTheSelectedAccountHasNoEnabledRegions() {
+        Fixture fixture = createFixture(specificationsResponse());
+        // This account has only disabled/stale mappings, so its enabled-only query is empty.
+        when(fixture.accountRegionRepository
+                .findByAwsAccount_IdAndEnabledTrueOrderByAwsRegion_Code(ACCOUNT_ID))
+                .thenReturn(List.of());
+
+        ResponseStatusException error = assertThrows(
+                ResponseStatusException.class,
+                () -> fixture.syncService.syncEc2Resources(ACCOUNT_ID)
+        );
+
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+        verify(fixture.accountRegionRepository)
+                .findByAwsAccount_IdAndEnabledTrueOrderByAwsRegion_Code(ACCOUNT_ID);
+        verify(fixture.clientFactory, never())
+                .createClient(any(AwsAccount.class), org.mockito.ArgumentMatchers.anyString());
+        verify(fixture.ec2Client, never())
+                .describeInstancesPaginator(any(DescribeInstancesRequest.class));
+    }
+
     private Fixture createFixture(DescribeInstanceTypesResponse specificationResponse) {
         AwsAccountRepository accountRepository = mock(AwsAccountRepository.class);
-        AwsRegionRepository regionRepository = mock(AwsRegionRepository.class);
+        AwsAccountRegionRepository accountRegionRepository =
+                mock(AwsAccountRegionRepository.class);
         AwsResourceRepository resourceRepository = mock(AwsResourceRepository.class);
         ResourceTagRepository tagRepository = mock(ResourceTagRepository.class);
         AwsEc2ClientFactory clientFactory = mock(AwsEc2ClientFactory.class);
@@ -144,8 +172,13 @@ class AwsResourceSyncServiceTest {
 
         AwsRegion region = new AwsRegion();
         region.setCode(REGION);
-        region.setActive(true);
-        when(regionRepository.findByActiveTrue()).thenReturn(List.of(region));
+        AwsAccountRegion accountRegion = new AwsAccountRegion();
+        accountRegion.setAwsAccount(account);
+        accountRegion.setAwsRegion(region);
+        accountRegion.setEnabled(true);
+        when(accountRegionRepository
+                .findByAwsAccount_IdAndEnabledTrueOrderByAwsRegion_Code(ACCOUNT_ID))
+                .thenReturn(List.of(accountRegion));
 
         when(clientFactory.createClient(any(AwsAccount.class), org.mockito.ArgumentMatchers.eq(REGION)))
                 .thenReturn(ec2Client);
@@ -167,7 +200,7 @@ class AwsResourceSyncServiceTest {
                 new Ec2InstanceSpecificationService(clientFactory);
         AwsResourceSyncService syncService = new AwsResourceSyncService(
                 accountRepository,
-                regionRepository,
+                accountRegionRepository,
                 resourceRepository,
                 tagRepository,
                 clientFactory,
@@ -177,7 +210,9 @@ class AwsResourceSyncServiceTest {
 
         return new Fixture(
                 accountRepository,
+                accountRegionRepository,
                 resourceRepository,
+                clientFactory,
                 ec2Client,
                 syncService
         );
@@ -220,7 +255,9 @@ class AwsResourceSyncServiceTest {
 
     private record Fixture(
             AwsAccountRepository accountRepository,
+            AwsAccountRegionRepository accountRegionRepository,
             AwsResourceRepository resourceRepository,
+            AwsEc2ClientFactory clientFactory,
             Ec2Client ec2Client,
             AwsResourceSyncService syncService
     ) {

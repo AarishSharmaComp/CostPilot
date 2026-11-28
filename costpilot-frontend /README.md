@@ -67,18 +67,20 @@ For a deployed frontend, set `VITE_API_BASE_URL` to the publicly reachable backe
 
 - `GET /api/health`
 - `GET /api/aws/accounts`
-- `GET /api/dashboard`
+- `GET /api/dashboard?accountId={uuid}`
 - `GET /api/aws/resources`
 - `GET /api/aws/resources/account/{accountId}`
 - `GET /api/aws/resources/{resourceId}/metrics`
 - `GET /api/aws/resources/{resourceId}/metrics/{metricName}`
-- `GET /api/aws/costs`
-- `GET /api/aws/costs/trend`
-- `GET /api/aws/costs/service-breakdown`
+- `GET /api/aws/costs?accountId={uuid}`
+- `GET /api/aws/costs/trend?accountId={uuid}`
+- `GET /api/aws/costs/service-breakdown?accountId={uuid}`
 - `GET /api/recommendations`
 - `GET /api/recommendations/account/{accountId}`
 - `GET /api/recommendations/{recommendationId}/evidence`
-- `POST /api/aws/regions/sync`
+- `GET /api/aws/regions?accountId={uuid}`
+- `POST /api/aws/regions/sync?accountId={uuid}`
+- `PUT /api/aws/regions/{regionCode}?accountId={uuid}`
 - `POST /api/aws/accounts/{accountId}/sync`
 - `POST /api/recommendations/generate/{accountId}`
 

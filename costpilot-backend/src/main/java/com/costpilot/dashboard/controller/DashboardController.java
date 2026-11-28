@@ -4,7 +4,10 @@ import com.costpilot.dashboard.dto.DashboardResponse;
 import com.costpilot.dashboard.service.DashboardService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/dashboard")
@@ -19,7 +22,9 @@ public class DashboardController {
     }
 
     @GetMapping
-    public DashboardResponse getDashboard() {
-        return dashboardService.getDashboard();
+    public DashboardResponse getDashboard(
+            @RequestParam UUID accountId
+    ) {
+        return dashboardService.getDashboard(accountId);
     }
 }

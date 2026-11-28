@@ -2,6 +2,7 @@ package com.costpilot.dashboard.service;
 
 import com.costpilot.cost.dto.CostSummaryResponse;
 import com.costpilot.cost.dto.CostTrendResponse;
+import com.costpilot.cost.dto.CostAmountResponse;
 import com.costpilot.cost.dto.ServiceCostResponse;
 import com.costpilot.cost.service.CostQueryService;
 import com.costpilot.aws.repository.AwsResourceRepository;
@@ -10,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 public class DashboardService {
@@ -25,22 +27,22 @@ public class DashboardService {
         this.awsResourceRepository = awsResourceRepository;
     }
 
-    public DashboardResponse getDashboard() {
+    public DashboardResponse getDashboard(UUID accountId) {
 
         CostSummaryResponse summary =
-                costQueryService.getCostSummary();
+                costQueryService.getCostSummary(accountId);
 
-        BigDecimal monthlyUsage =
-                costQueryService.getMonthlyGrossUsage();
+        CostAmountResponse monthlyUsage =
+                costQueryService.getMonthlyGrossUsage(accountId);
 
         List<CostTrendResponse> costTrend =
-                costQueryService.getCostTrend();
+                costQueryService.getCostTrend(accountId, 30);
 
         List<ServiceCostResponse> serviceBreakdown =
-                costQueryService.getServiceCostBreakdown();
+                costQueryService.getServiceCostBreakdown(accountId);
 
         long resourceCount =
-                awsResourceRepository.count();
+                awsResourceRepository.countByAwsAccount_Id(accountId);
 
         BigDecimal potentialSavings =
                 BigDecimal.ZERO;
@@ -49,7 +51,7 @@ public class DashboardService {
                 BigDecimal.ZERO;
 
         return new DashboardResponse(
-                monthlyUsage,
+                monthlyUsage.amount(),
                 summary.getCurrency(),
                 resourceCount,
                 potentialSavings,

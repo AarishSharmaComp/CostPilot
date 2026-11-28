@@ -22,7 +22,7 @@ async function readResponse(response) {
     let code = null;
     try {
       const body = JSON.parse(text);
-      message = body.message || body.error || message;
+      message = body.message || body.detail || body.error || message;
       code = body.code || null;
     } catch {
       if (text) message = text;
@@ -111,7 +111,8 @@ export const api = {
   logout: () => request("/auth/logout", { method: "POST" }),
 
   getAccounts: () => request("/aws/accounts"),
-  getDashboard: () => request("/dashboard"),
+  getDashboard: (accountId) =>
+    request(`/dashboard?accountId=${encodeURIComponent(accountId)}`),
 
   getResources: (accountId) =>
     request(accountId ? `/aws/resources/account/${accountId}` : "/aws/resources"),
@@ -119,20 +120,32 @@ export const api = {
   getResourceMetrics: (resourceId, metricName = "CPUUtilization") =>
     request(`/aws/resources/${resourceId}/metrics/${encodeURIComponent(metricName)}`),
 
-  getCosts: () => request("/aws/costs"),
-  getCostSummary: () => request("/aws/costs/summary"),
+  getCosts: (accountId) =>
+    request(`/aws/costs?accountId=${encodeURIComponent(accountId)}`),
+  getCostSummary: (accountId) =>
+    request(`/aws/costs/summary?accountId=${encodeURIComponent(accountId)}`),
   getCostForecast: (accountId) =>
     request(`/aws/costs/forecast?accountId=${encodeURIComponent(accountId)}`),
-  getGrossUsage: (days = 30) =>
-    request(`/aws/costs/gross-usage?days=${days}`),
-  getCostTrend: (days = 30, currentMonth = false) =>
+  getGrossUsage: (accountId, days = 30) =>
+    request(`/aws/costs/gross-usage?accountId=${encodeURIComponent(accountId)}&days=${days}`),
+  getCostTrend: (accountId, days = 30, currentMonth = false) =>
     request(
       currentMonth
-        ? "/aws/costs/trend?currentMonth=true"
-        : `/aws/costs/trend?days=${days}`
+        ? `/aws/costs/trend?accountId=${encodeURIComponent(accountId)}&currentMonth=true`
+        : `/aws/costs/trend?accountId=${encodeURIComponent(accountId)}&days=${days}`
     ),
-  getMonthlyUsage: () => request("/aws/costs/monthly-usage"),
-  getServiceBreakdown: () => request("/aws/costs/service-breakdown"),
+  getMonthlyUsage: (accountId) =>
+    request(`/aws/costs/monthly-usage?accountId=${encodeURIComponent(accountId)}`),
+  getServiceBreakdown: (accountId) =>
+    request(`/aws/costs/service-breakdown?accountId=${encodeURIComponent(accountId)}`),
+
+  getRegions: (accountId) =>
+    request(`/aws/regions?accountId=${encodeURIComponent(accountId)}`),
+  updateRegion: (accountId, regionCode, enabled) =>
+    request(`/aws/regions/${encodeURIComponent(regionCode)}?accountId=${encodeURIComponent(accountId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
 
   getRecommendations: (accountId) =>
     request(accountId ? `/recommendations/account/${accountId}` : "/recommendations"),

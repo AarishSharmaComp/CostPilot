@@ -14,8 +14,14 @@ import com.costpilot.agent.dto.AgentChatResponse;
 import com.costpilot.agent.service.AgentChatService;
 import com.costpilot.config.SecurityConfig;
 import com.costpilot.aws.controller.AwsAccountController;
+import com.costpilot.aws.controller.AwsRegionController;
+import com.costpilot.aws.dto.AwsRegionConfigurationResponse;
 import com.costpilot.aws.service.AwsAccountService;
+import com.costpilot.aws.service.AwsRegionService;
 import com.costpilot.controller.HealthController;
+import com.costpilot.dashboard.controller.DashboardController;
+import com.costpilot.dashboard.dto.DashboardResponse;
+import com.costpilot.dashboard.service.DashboardService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,6 +39,7 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import jakarta.servlet.http.Cookie;
 import java.util.Map;
+import java.math.BigDecimal;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -43,13 +50,16 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @WebMvcTest(controllers = {
         AuthController.class,
         HealthController.class,
         AwsAccountController.class,
-        AgentChatController.class
+        AwsRegionController.class,
+        AgentChatController.class,
+        DashboardController.class
 })
 @Import({
         SecurityConfig.class,
@@ -73,7 +83,13 @@ class AuthenticationSecurityMvcTest {
     private AwsAccountService awsAccountService;
 
     @MockitoBean
+    private AwsRegionService awsRegionService;
+
+    @MockitoBean
     private AgentChatService agentChatService;
+
+    @MockitoBean
+    private DashboardService dashboardService;
 
     private final Map<String, User> users = new ConcurrentHashMap<>();
 
@@ -94,6 +110,10 @@ class AuthenticationSecurityMvcTest {
                         .findFirst()
                         .map(TestAuthorizationSnapshot::new));
         when(awsAccountService.getAllAccounts()).thenReturn(java.util.List.of());
+        when(dashboardService.getDashboard(any(UUID.class))).thenReturn(
+                new DashboardResponse(BigDecimal.ZERO, "USD", 0L, BigDecimal.ZERO,
+                        BigDecimal.ZERO, java.util.List.of(), java.util.List.of())
+        );
     }
 
     @Test
@@ -221,6 +241,71 @@ class AuthenticationSecurityMvcTest {
                 .andExpect(status().isOk())
                 .andExpect(content().json("[]"));
         verify(awsAccountService).getAllAccounts();
+    }
+
+    @Test
+    void accountScopedDashboardStillRequiresAdminAuthentication() throws Exception {
+        String accountId = UUID.randomUUID().toString();
+
+        mockMvc.perform(get("/api/dashboard").param("accountId", accountId))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/dashboard")
+                        .param("accountId", accountId)
+                        .with(org.springframework.security.test.web.servlet.request
+                                .SecurityMockMvcRequestPostProcessors.user("user").roles("USER")))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/dashboard")
+                        .param("accountId", accountId)
+                        .with(org.springframework.security.test.web.servlet.request
+                                .SecurityMockMvcRequestPostProcessors.user("admin").roles("ADMIN")))
+                .andExpect(status().isOk());
+
+        verify(dashboardService).getDashboard(UUID.fromString(accountId));
+    }
+
+    @Test
+    void regionConfigurationRequiresAdminAndCsrfForChanges() throws Exception {
+        UUID accountId = UUID.randomUUID();
+        when(awsRegionService.getRegions(accountId)).thenReturn(java.util.List.of(
+                new AwsRegionConfigurationResponse("us-east-1", "us-east-1", true)
+        ));
+        when(awsRegionService.setRegionEnabled(accountId, "us-east-1", false))
+                .thenReturn(new AwsRegionConfigurationResponse(
+                        "us-east-1", "us-east-1", false
+                ));
+
+        mockMvc.perform(get("/api/aws/regions").param("accountId", accountId.toString()))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/aws/regions")
+                        .param("accountId", accountId.toString())
+                        .with(org.springframework.security.test.web.servlet.request
+                                .SecurityMockMvcRequestPostProcessors.user("user").roles("USER")))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/aws/regions")
+                        .param("accountId", accountId.toString())
+                        .with(org.springframework.security.test.web.servlet.request
+                                .SecurityMockMvcRequestPostProcessors.user("admin").roles("ADMIN")))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(put("/api/aws/regions/us-east-1")
+                        .param("accountId", accountId.toString())
+                        .with(org.springframework.security.test.web.servlet.request
+                                .SecurityMockMvcRequestPostProcessors.user("admin").roles("ADMIN"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":false}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put("/api/aws/regions/us-east-1")
+                        .param("accountId", accountId.toString())
+                        .with(org.springframework.security.test.web.servlet.request
+                                .SecurityMockMvcRequestPostProcessors.user("admin").roles("ADMIN"))
+                        .with(org.springframework.security.test.web.servlet.request
+                                .SecurityMockMvcRequestPostProcessors.csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(false));
     }
 
     @Test
