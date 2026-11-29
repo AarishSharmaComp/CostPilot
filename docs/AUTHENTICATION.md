@@ -58,7 +58,7 @@ exit "$bootstrap_status"
 
 Use a unique password with at least 12 characters and no more than 72 UTF-8 bytes. Do not place the password in shell command arguments, source files, or logs. A successful run prints only a generic completion message. If it fails, fix the reported configuration or database issue; do not enable public registration or weaken schema validation. After bootstrap, start CostPilot normally with `costpilot.bootstrap-admin.enabled` absent or false.
 
-For local development over plain HTTP only, set `SESSION_COOKIE_SECURE=false` in the local process environment. Keep the default `true` value in HTTPS deployments. Do not commit local environment files.
+The default local configuration sets `SESSION_COOKIE_SECURE=false` for HTTP development. The `prod` profile explicitly sets the session and CSRF cookies Secure. Do not use the local profile for public deployment or commit local environment files.
 
 Local `application.properties` keeps the existing SQL display setting for development. Production deployments must activate the `prod` profile (`SPRING_PROFILES_ACTIVE=prod`); `application-prod.properties` disables Hibernate SQL and JDBC bind-parameter logging. Keep bind logging disabled in any custom logging configuration as well.
 

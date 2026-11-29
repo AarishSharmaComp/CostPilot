@@ -2,6 +2,7 @@ package com.costpilot.agent.service;
 
 import com.costpilot.agent.dto.AgentServiceChatRequest;
 import com.costpilot.agent.dto.AgentServiceChatResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -25,6 +26,7 @@ public class AgentServiceClient {
     private final String baseUrl;
     private final String internalSecret;
 
+    @Autowired
     public AgentServiceClient(
             @Value("${costpilot.agent.url:http://localhost:8000}") String baseUrl,
             @Value("${costpilot.agent.internal-secret:}") String internalSecret,

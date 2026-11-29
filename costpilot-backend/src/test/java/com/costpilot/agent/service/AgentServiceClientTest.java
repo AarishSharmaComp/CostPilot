@@ -4,6 +4,7 @@ import com.costpilot.agent.dto.AgentBillingRecord;
 import com.costpilot.agent.dto.AgentServiceChatRequest;
 import com.costpilot.agent.dto.AgentServiceChatResponse;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
@@ -14,6 +15,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
@@ -26,6 +28,16 @@ import static org.springframework.http.HttpStatus.FORBIDDEN;
 class AgentServiceClientTest {
 
     private static final String TEST_SERVICE_SECRET = "unit-test-secret-0123456789abcdef";
+
+    @Test
+    void springContextCreatesClientUsingConfiguredConstructor() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.register(AgentServiceClient.class);
+            context.refresh();
+
+            assertNotNull(context.getBean(AgentServiceClient.class));
+        }
+    }
 
     @Test
     void sendsInternalSecretAndParsesTheAgentResponse() {

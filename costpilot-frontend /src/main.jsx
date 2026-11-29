@@ -1352,6 +1352,7 @@ function AuthenticatedRoot() {
   const [authError, setAuthError] = useState("");
   const [logoutLoading, setLogoutLoading] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const unauthorizedHandled = useRef(false);
 
   const navigateTo = (nextPath, replace = false) => {
     if (window.location.pathname !== nextPath) {
@@ -1370,7 +1371,8 @@ function AuthenticatedRoot() {
   useEffect(() => {
     let active = true;
     api.setUnauthorizedHandler(() => {
-      if (!active) return;
+      if (!active || unauthorizedHandled.current) return;
+      unauthorizedHandled.current = true;
       setUser(null);
       setAuthState("unauthenticated");
       setLogoutError("");
@@ -1410,6 +1412,7 @@ function AuthenticatedRoot() {
   }, [authState, path]);
 
   const handleLogin = (profile) => {
+    unauthorizedHandled.current = false;
     setUser(profile);
     setAuthError("");
     setLogoutError("");

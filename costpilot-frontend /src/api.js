@@ -91,6 +91,7 @@ async function request(path, options = {}) {
       error.status === 401 &&
       path !== "/auth/login" &&
       path !== "/auth/me" &&
+      path !== "/auth/logout" &&
       unauthorizedHandler
     ) {
       unauthorizedHandler();
@@ -100,6 +101,8 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  setUnauthorizedHandler,
+
   health: () => request("/health"),
 
   getCurrentUser: () => request("/auth/me"),
