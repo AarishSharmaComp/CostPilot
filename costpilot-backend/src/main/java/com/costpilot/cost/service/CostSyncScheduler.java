@@ -3,6 +3,7 @@ package com.costpilot.cost.service;
 import com.costpilot.aws.entity.AwsAccount;
 import com.costpilot.aws.repository.AwsAccountRepository;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -10,6 +11,12 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
+@ConditionalOnProperty(
+        prefix = "costpilot.cost-sync",
+        name = "scheduler-enabled",
+        havingValue = "true",
+        matchIfMissing = true
+)
 public class CostSyncScheduler {
 
     private static final Logger logger =

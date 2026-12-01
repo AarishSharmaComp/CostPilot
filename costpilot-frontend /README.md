@@ -83,5 +83,8 @@ For a deployed frontend, set `VITE_API_BASE_URL` to the publicly reachable backe
 - `PUT /api/aws/regions/{regionCode}?accountId={uuid}`
 - `POST /api/aws/accounts/{accountId}/sync`
 - `POST /api/recommendations/generate/{accountId}`
+- `POST /api/agent/chat` → account-scoped FinOps chat through Spring Boot
+- `POST /api/agent/analyze` → account-scoped billing analysis
+- `POST /api/agent/validate-recommendation` → advisory LLM review of a saved recommendation
 
-Terraform execution, persistent approvals, audit-log queries, agent-run events, forecasts, and Copilot conversations remain read-only/placeholders until their corresponding Spring Boot/FastAPI APIs are implemented.
+The Agent Activity page runs billing analysis and the recommendation drawer can request an advisory review. Persistent conversation history, agent-run events, Terraform execution, persistent approvals, and audit-log queries remain placeholders until their APIs are implemented.

@@ -1,6 +1,6 @@
 # API reference
 
-The Java API defaults to `http://localhost:8080`. The Vite development proxy sends browser `/api` requests there. All Spring routes currently permit anonymous access; no authentication or authorization is configured.
+The Java API defaults to `http://localhost:8080`. The Vite development proxy sends browser `/api` requests there. `/api/health`, CSRF bootstrap, and login are public as documented below; business routes require an authenticated `ADMIN` session. State-changing browser requests require the CSRF header. Account membership authorization is not implemented.
 
 ## Health
 
@@ -69,19 +69,18 @@ All dashboard and analytics routes require an account UUID and query rows throug
 
 No approve, reject, dismiss, or status-update endpoint exists.
 
-## Python agent API
+## Agent API
 
-The FastAPI service defaults to `http://localhost:8000`; these routes are not proxied by Vite or Spring.
+The browser calls these Spring Boot routes through the shared `/api` base URL. They require an authenticated `ADMIN` session and the usual CSRF token for POST requests. Spring supplies selected-account data to FastAPI over the private service connection.
 
-| Method | Route | Behavior |
-|---|---|---|
-| GET | `/health` | Agent liveness. |
-| POST | `/api/agent/analyze` | LangGraph billing analysis; request `{ "question": "..." }`, response `{ "analysis": "..." }`. |
-| POST | `/api/agent/chat` | Billing-summary chat; request `{ "message": "..." }`, response `{ "response": "..." }`. |
-| POST | `/api/agent/validate-recommendation` | LLM-based validation of a supplied recommendation object. |
+| Method | Route | Request | Response |
+|---|---|---|---|
+| POST | `/api/agent/chat` | `{ "message": "...", "accountId": "<uuid>" }` | `{ "response": "..." }` |
+| POST | `/api/agent/analyze` | `{ "question": "...", "accountId": "<uuid>" }` | `{ "analysis": "..." }` |
+| POST | `/api/agent/validate-recommendation` | `{ "recommendationId": "<uuid>", "accountId": "<uuid>" }` | `{ "validationStatus": "...", "technicallyValid": false, "confidenceAdjustment": 0.0, "reasoning": "...", "missingEvidence": [], "suggestedAction": "...", "safetyConcerns": [] }` |
 
-The frontend uses only `/api/agent/chat`, with a hard-coded localhost URL. The agent's graph reads `COSTPILOT_BACKEND_URL`; the main chat helper reads `JAVA_BACKEND_URL`, so backend URL configuration is split.
+The internal FastAPI service defaults to `http://localhost:8000`. Its `/health` route is public. Its `/api/agent/chat`, `/api/agent/analyze`, and `/api/agent/validate-recommendation` routes require the `X-CostPilot-Agent-Secret` header and are not browser APIs. The agent uses only `nvidia/nemotron-3.5-super-vl:free`; see [AI Agent Integration](AI_AGENT_INTEGRATION.md) for configuration and data-handling constraints.
 
 ## Error and verification notes
 
-There is no global Spring exception handler or uniform error schema. Several service errors are plain `RuntimeException`/`IllegalArgumentException`; the agent generally maps failures to HTTP 502, and chat can return an exception string. Routes are documented from controller mappings and have not been exercised over HTTP in this audit.
+Agent upstream failures are mapped to a generic `503` by Spring. FastAPI uses `503` when OpenRouter is not configured, `502` for model/provider request failures, and `401`/`403` for internal service authentication failures. These routes are documented from the controller mappings; a successful live OpenRouter request has not been made.

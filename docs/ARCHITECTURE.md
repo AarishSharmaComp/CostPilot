@@ -10,12 +10,11 @@ flowchart LR
   API --> EC2[AWS EC2]
   API --> CW[AWS CloudWatch]
   API --> CT[AWS CloudTrail]
-  UI -->|hard-coded localhost:8000 chat request| Agent[FastAPI agent]
-  Agent -->|GET /api/aws/costs| API
-  Agent --> LLM[OpenRouter via ChatOpenAI]
+  API -->|private request with shared secret| Agent[FastAPI agent]
+  Agent -->|Chat Completions, free model ID| LLM[OpenRouter]
 ```
 
-The diagram shows code-level connections. The repository has not been exercised end-to-end against AWS, PostgreSQL, or OpenRouter. Spring is the only service that accesses AWS. The browser calls the Python service directly only for chat; the Vite proxy routes `/api` to Spring Boot.
+The diagram shows code-level connections. A successful live OpenRouter or AWS request has not been made. Spring is the only service that accesses AWS, and the browser reaches the agent only through Spring.
 
 ## Spring Boot layers
 
@@ -27,7 +26,7 @@ The backend uses controller → service → repository → entity layering. DTOs
 - JPA entities define the expected PostgreSQL tables. `spring.jpa.hibernate.ddl-auto=validate` checks tables at startup; it does not create them.
 - Scheduling is enabled. `CostSyncScheduler` starts after 60 seconds and repeats with a six-hour fixed delay.
 
-`auth` currently contains a `User` entity/repository and account membership entities, but no login, registration, token, authorization, or user/account scoping flow is implemented. `SecurityConfig` disables CSRF and permits every request.
+`auth` implements session login/logout, CSRF tokens, and an `ADMIN` role gate for business APIs. `AccountUser` membership permissions are not yet used for account-level authorization.
 
 ## AWS access
 
@@ -49,15 +48,15 @@ Manual generation reads running EC2 resources and the previous seven days of sto
 
 ### Agent
 
-The FastAPI application imports the LLM client at module import time. The compiled LangGraph has a single node: fetch all backend cost records, summarize them, call the LLM, and return text. The chat route separately fetches records and calls the LLM. Recommendation validation sends the request payload to the LLM and returns a validated shape; it does not persist the result to a Java recommendation.
+Spring's `/api/agent/chat` and `/api/agent/analyze` routes load stored costs for the selected account and pass only those billing records to FastAPI. The analysis route runs the single-node LangGraph flow; chat separately summarizes the supplied records and invokes the LLM. Recommendation review loads one persisted recommendation and its evidence, confirms it belongs to the selected account, and sends a compact snapshot for review. The validated result is returned to the UI but is not persisted or used to change a recommendation. The only configured model is `nvidia/nemotron-3.5-super-vl:free`; a paid model or alternate base URL is rejected. Missing OpenRouter keys do not prevent FastAPI health from starting, but inference endpoints return `503`.
 
 ## Frontend
 
-The SPA is concentrated in `costpilot-frontend /src/main.jsx`, with request helpers in `src/api.js` and CSS in `src/styles.css`. The helper uses `VITE_API_BASE_URL` (default `/api`). Dashboard, cost, resource, recommendation, and evidence reads are wired to Spring. Chat bypasses the helper and posts to `http://localhost:8000/api/agent/chat`, which is development-only. The dashboard's “Run analysis” action opens the Agent Activity placeholder; it does not call the agent's `/api/agent/analyze` route. Forecast, approvals, Terraform, agent activity, and audit views contain placeholders or unsupported actions; see [Implementation status](IMPLEMENTATION_STATUS.md).
+The SPA is concentrated in `costpilot-frontend /src/main.jsx`, with request helpers in `src/api.js` and CSS in `src/styles.css`. The helper uses `VITE_API_BASE_URL` (default `/api`) for chat, account analysis, and recommendation review through Spring. The Agent Activity page runs an account-scoped analysis, and the recommendation drawer can request an advisory LLM review. Forecast, approvals, Terraform actions, audit history, and agent-run history still have placeholders or unsupported actions; see [Implementation status](IMPLEMENTATION_STATUS.md).
 
 ## Architectural constraints and risks
 
-- Every backend endpoint is currently unauthenticated and authorized with `permitAll`.
+- Business APIs require an authenticated administrator and CSRF for state-changing requests. Account membership permissions are not enforced.
 - AWS identity is a single fixed local profile; per-account role assumption is absent.
 - Cost analytics and dashboard queries are global, while resources and recommendations can be account-scoped.
 - The API, DB, AWS clients, and LLM are tightly coupled to local configuration and external availability; consistent health/error reporting is absent.

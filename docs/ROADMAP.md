@@ -2,17 +2,17 @@
 
 This is an audit-based priority order, not a claim that these items are already planned or approved. Complete each item with focused tests before expanding the feature surface.
 
-## 1. Add authentication and authorization
+## 1. Complete account-level authorization
 
-Replace `permitAll` with an explicit identity model and account-level authorization. Protect account CRUD, synchronization, and recommendation generation; enable appropriate CSRF protections for the chosen auth mechanism; avoid returning raw upstream exception text. The existing `users` and `account_users` entities are not an implemented security system.
+Session authentication, CSRF protection, and an `ADMIN` gate for business APIs are implemented. Apply `AccountUser` membership checks consistently to account-scoped reads, writes, synchronization, and agent requests before granting access to non-admin roles. Keep upstream exception details out of browser responses.
 
-## 2. Make AWS account identity real
+## 2. Verify AWS account identity and cost attribution
 
-Use per-account role assumption or another explicit credential flow based on the stored role ARN. Validate the assumed account identity before reading or persisting data. Define and test the least-privilege permissions for EC2, Cost Explorer, CloudWatch, and CloudTrail. Do not associate shared-profile billing results with arbitrary account records.
+Per-account STS AssumeRole is implemented for AWS clients and has mocked coverage. Verify role trust and permissions against a read-only test account, then filter Cost Explorer by the intended linked account where required. Confirm returned identity and cost totals before using multi-account data in production.
 
 ## 3. Establish reproducible database schema and test baseline
 
-Add versioned Flyway migrations for current entities, define constraints/indexes/retention, and validate fresh database startup. Add repository/service/controller tests using a test database and AWS SDK mocks. Add Python tests that do not require a live LLM and frontend checks for API mapping and page rendering.
+Add versioned Flyway migrations for current entities, define constraints/indexes/retention, and validate fresh database startup. Expand repository/service/controller coverage using a test database and AWS SDK mocks. The agent now has mocked Python tests; add frontend checks for API mapping and page rendering and run the full Java test suite in an environment with Maven test dependencies available.
 
 ## 4. Correct cost data scope and synchronization
 
@@ -28,7 +28,7 @@ Correct the evidence interval descriptions, include a stated sample-coverage rul
 
 ## 7. Complete the agent boundary
 
-Unify backend URL configuration, route frontend chat through deployment configuration, add request limits/timeouts and consistent error handling, and decide which cost/resource data can be sent to an external LLM. Add authentication/rate limits, safe logging, health behavior independent of optional provider readiness, and tests using a stub model/backend.
+The first account-scoped integration is now wired: browser requests go through Spring, Spring sends authenticated internal requests to FastAPI, and FastAPI is locked to the free Nemotron model. Chat, billing analysis, and advisory recommendation review are connected in the UI. Remaining work: verify the provider's free-tier data policy is acceptable for the billing context, account for free-tier rate limits, add per-user rate limiting and persistent conversation/run history, and complete a controlled live-provider smoke check when the project owner chooses to do so. The LLM review remains advisory and does not change recommendation state.
 
 ## 8. Repair and clarify frontend behavior
 

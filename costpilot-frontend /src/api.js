@@ -161,6 +161,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ message, accountId }),
     }),
+  analyzeAccount: (question, accountId) =>
+    request("/agent/analyze", {
+      method: "POST",
+      body: JSON.stringify({ question, accountId }),
+    }),
+  reviewRecommendation: (recommendationId, accountId) =>
+    request("/agent/validate-recommendation", {
+      method: "POST",
+      body: JSON.stringify({ recommendationId, accountId }),
+    }),
 
   syncRegions: (accountId) =>
     request(`/aws/regions/sync?accountId=${encodeURIComponent(accountId)}`, {

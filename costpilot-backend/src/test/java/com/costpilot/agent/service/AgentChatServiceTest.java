@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -71,9 +73,11 @@ class AgentChatServiceTest {
         ));
 
         assertEquals("Selected account total: $12.50", response.response());
-        verify(awsAccountRepository).existsById(accountId);
-        verify(costQueryService).getCostsByAccount(accountId);
-        verify(agentServiceClient).chat(new AgentServiceChatRequest(
+        var order = inOrder(awsAccountRepository, agentServiceClient, costQueryService);
+        order.verify(awsAccountRepository).existsById(accountId);
+        order.verify(agentServiceClient).ensureConfigured();
+        order.verify(costQueryService).getCostsByAccount(accountId);
+        order.verify(agentServiceClient).chat(new AgentServiceChatRequest(
                 "Summarize costs",
                 List.of(new AgentBillingRecord(
                         LocalDate.parse("2026-11-01"),
@@ -98,5 +102,41 @@ class AgentChatServiceTest {
         assertEquals(404, exception.getStatusCode().value());
         verify(costQueryService, never()).getCostsByAccount(any());
         verify(agentServiceClient, never()).chat(any());
+    }
+
+    @Test
+    void missingAgentConfigurationStopsBeforeCostLookup() {
+        UUID accountId = UUID.randomUUID();
+        when(awsAccountRepository.existsById(accountId)).thenReturn(true);
+        doThrow(new AgentServiceUnavailableException())
+                .when(agentServiceClient).ensureConfigured();
+
+        assertThrows(
+                AgentServiceUnavailableException.class,
+                () -> agentChatService.chat(new AgentChatRequest("Summarize costs", accountId))
+        );
+
+        verify(costQueryService, never()).getCostsByAccount(any());
+        verify(agentServiceClient, never()).chat(any());
+    }
+
+    @Test
+    void upstreamAgentFailurePropagatesAfterScopedCostRetrieval() {
+        UUID accountId = UUID.randomUUID();
+        when(awsAccountRepository.existsById(accountId)).thenReturn(true);
+        when(costQueryService.getCostsByAccount(accountId)).thenReturn(List.of());
+        doThrow(new AgentServiceUnavailableException())
+                .when(agentServiceClient).chat(any(AgentServiceChatRequest.class));
+
+        assertThrows(
+                AgentServiceUnavailableException.class,
+                () -> agentChatService.chat(new AgentChatRequest("Summarize costs", accountId))
+        );
+
+        var order = inOrder(awsAccountRepository, agentServiceClient, costQueryService);
+        order.verify(awsAccountRepository).existsById(accountId);
+        order.verify(agentServiceClient).ensureConfigured();
+        order.verify(costQueryService).getCostsByAccount(accountId);
+        order.verify(agentServiceClient).chat(any(AgentServiceChatRequest.class));
     }
 }

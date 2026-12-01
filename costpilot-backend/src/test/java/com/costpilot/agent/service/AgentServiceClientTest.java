@@ -1,8 +1,11 @@
 package com.costpilot.agent.service;
 
 import com.costpilot.agent.dto.AgentBillingRecord;
+import com.costpilot.agent.dto.AgentServiceAnalyzeRequest;
+import com.costpilot.agent.dto.AgentServiceAnalyzeResponse;
 import com.costpilot.agent.dto.AgentServiceChatRequest;
 import com.costpilot.agent.dto.AgentServiceChatResponse;
+import com.costpilot.agent.dto.AgentServiceRecommendationReviewRequest;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.http.HttpMethod;
@@ -11,6 +14,7 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
 import java.time.LocalDate;
+import java.util.Map;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,6 +27,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.http.HttpStatus.BAD_GATEWAY;
 import static org.springframework.http.HttpStatus.FORBIDDEN;
 
 class AgentServiceClientTest {
@@ -109,6 +114,94 @@ class AgentServiceClientTest {
         );
 
         assertFalse(exception.getMessage().contains("unit-test-secret"));
+        server.verify();
+    }
+
+    @Test
+    void upstreamAgentFailureIsMappedWithoutReturningItsBody() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
+        server.expect(requestTo("http://agent-service/api/agent/chat"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(BAD_GATEWAY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"detail\":\"upstream model failure\"}"));
+        AgentServiceClient client = new AgentServiceClient(
+                restTemplate,
+                "http://agent-service",
+                TEST_SERVICE_SECRET
+        );
+
+        AgentServiceUnavailableException exception = assertThrows(
+                AgentServiceUnavailableException.class,
+                () -> client.chat(new AgentServiceChatRequest("hello", List.of()))
+        );
+
+        assertFalse(exception.getMessage().contains("upstream model failure"));
+        server.verify();
+    }
+
+    @Test
+    void sendsAccountAnalysisThroughAuthenticatedAgentRoute() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
+        server.expect(requestTo("http://agent-service/api/agent/analyze"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header("X-CostPilot-Agent-Secret", TEST_SERVICE_SECRET))
+                .andExpect(content().json("""
+                        {"question":"Review these costs","billingRecords":[]}
+                        """))
+                .andRespond(withSuccess(
+                        "{\"analysis\":\"Top cost driver: EC2.\"}",
+                        MediaType.APPLICATION_JSON
+                ));
+        AgentServiceClient client = new AgentServiceClient(
+                restTemplate,
+                "http://agent-service",
+                TEST_SERVICE_SECRET
+        );
+
+        AgentServiceAnalyzeResponse response = client.analyze(
+                new AgentServiceAnalyzeRequest("Review these costs", List.of())
+        );
+
+        assertEquals("Top cost driver: EC2.", response.analysis());
+        server.verify();
+    }
+
+    @Test
+    void sendsRecommendationReviewAndParsesSnakeCaseResponse() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
+        server.expect(requestTo("http://agent-service/api/agent/validate-recommendation"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header("X-CostPilot-Agent-Secret", TEST_SERVICE_SECRET))
+                .andExpect(content().json("""
+                        {"recommendation":{"title":"Reduce EC2 size"}}
+                        """))
+                .andRespond(withSuccess("""
+                        {
+                          "validation_status":"NEEDS_MORE_EVIDENCE",
+                          "technically_valid":false,
+                          "confidence_adjustment":0.0,
+                          "reasoning":"Collect more utilization evidence.",
+                          "missing_evidence":["memory metrics"],
+                          "suggested_action":"Collect memory metrics.",
+                          "safety_concerns":[]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+        AgentServiceClient client = new AgentServiceClient(
+                restTemplate,
+                "http://agent-service",
+                TEST_SERVICE_SECRET
+        );
+
+        var response = client.reviewRecommendation(
+                new AgentServiceRecommendationReviewRequest(Map.of("title", "Reduce EC2 size"))
+        );
+
+        assertEquals("NEEDS_MORE_EVIDENCE", response.validationStatus());
+        assertEquals(List.of("memory metrics"), response.missingEvidence());
         server.verify();
     }
 }

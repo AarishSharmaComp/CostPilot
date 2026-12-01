@@ -241,8 +241,30 @@ function Toast({ message }) {
    RECOMMENDATION DRAWER (slide-over, used from Dashboard / Recommendations / Approvals)
 ===================================================================== */
 
-function RecommendationDrawer({ rec, close, onApprove, onReject, currency }) {
+function RecommendationDrawer({ rec, close, onApprove, onReject, currency, accountId }) {
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewResult, setReviewResult] = useState(null);
+  const [reviewError, setReviewError] = useState("");
+
   if (!rec) return null;
+
+  const runReview = async () => {
+    if (!rec.backendId || !accountId || reviewLoading) return;
+    setReviewLoading(true);
+    setReviewError("");
+    setReviewResult(null);
+    try {
+      const result = await api.reviewRecommendation(rec.backendId, accountId);
+      setReviewResult(result);
+    } catch (error) {
+      setReviewError(error.status === 503
+        ? "The AI review service is temporarily unavailable. Try again shortly."
+        : "The recommendation could not be reviewed. Check the account and try again.");
+    } finally {
+      setReviewLoading(false);
+    }
+  };
+
   return (
     <div className="drawer-backdrop" onClick={close}>
       <aside className="drawer" onClick={(e) => e.stopPropagation()}>
@@ -287,6 +309,41 @@ function RecommendationDrawer({ rec, close, onApprove, onReject, currency }) {
           <div><small>Risk</small><b>{rec.risk.toUpperCase()}</b></div>
           <div><small>Terraform managed</small><b>{rec.terraform ? "Yes" : "No"}</b></div>
         </div>
+
+        <section className="agent-review" aria-live="polite">
+          <div className="agent-review-head">
+            <div>
+              <h3 className="drawer-subhead">AI recommendation review</h3>
+              <small>NVIDIA Nemotron · free model · advisory only</small>
+            </div>
+            <button
+              className="secondary-btn"
+              type="button"
+              onClick={runReview}
+              disabled={!rec.backendId || !accountId || reviewLoading}
+            >
+              {reviewLoading ? "Reviewing…" : "Review with AI"}
+            </button>
+          </div>
+          {reviewError && <p className="agent-review-error" role="alert">{reviewError}</p>}
+          {reviewResult && (
+            <div className="agent-review-result">
+              <div className="agent-review-summary">
+                <b>{reviewResult.validationStatus.replaceAll("_", " ")}</b>
+                <span>{reviewResult.technicallyValid ? "Technically supported" : "Not confirmed"}</span>
+              </div>
+              <p>{reviewResult.reasoning}</p>
+              <small>Confidence adjustment: {reviewResult.confidenceAdjustment > 0 ? "+" : ""}{Math.round(reviewResult.confidenceAdjustment * 100)}%</small>
+              {reviewResult.missingEvidence.length > 0 && (
+                <div><b>Missing evidence</b><ul>{reviewResult.missingEvidence.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
+              )}
+              <div><b>Suggested next step</b><p>{reviewResult.suggestedAction}</p></div>
+              {reviewResult.safetyConcerns.length > 0 && (
+                <div><b>Safety concerns</b><ul>{reviewResult.safetyConcerns.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
+              )}
+            </div>
+          )}
+        </section>
 
         <div className="drawer-actions">
           <button className="secondary-btn" onClick={() => onReject(rec)}>Dismiss</button>
@@ -745,19 +802,63 @@ function TerraformCenter({ items }) {
   );
 }
 
-function AgentActivity() {
+function AgentActivity({ accountId }) {
+  const [question, setQuestion] = useState(
+    "Summarize this account's AWS billing and identify the main cost drivers."
+  );
+  const [analysis, setAnalysis] = useState("");
+  const [analysisError, setAnalysisError] = useState("");
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+
+  const runAnalysis = async (event) => {
+    event.preventDefault();
+    const trimmedQuestion = question.trim();
+    if (!accountId || trimmedQuestion.length < 5 || analysisLoading) return;
+
+    setAnalysisLoading(true);
+    setAnalysisError("");
+    setAnalysis("");
+    try {
+      const result = await api.analyzeAccount(trimmedQuestion, accountId);
+      setAnalysis(result.analysis || "The agent returned an empty analysis.");
+    } catch (error) {
+      setAnalysisError(error.status === 503
+        ? "The AI analysis service is temporarily unavailable. Check the agent configuration and try again."
+        : error.status === 404
+          ? "The selected AWS account could not be found."
+          : "The analysis could not be completed. Check the connection and try again.");
+    } finally {
+      setAnalysisLoading(false);
+    }
+  };
+
   return (
     <>
       <PageHeader
         eyebrow="AGENT"
-        title="Agent activity"
-        subtitle="Execution traces will appear here when the FastAPI/LangGraph agent run API is connected."
+        title="Account analysis"
+        subtitle="Ask the free Nemotron model to analyze stored billing data for the selected account."
       />
-      <Panel title="Execution trace" action={<span className="live"><i /> BACKEND READY</span>}>
-        <div className="empty-state">
-          <Activity size={22} />
-          Agent execution events are not fabricated in the frontend. Connect the `/api/agent/runs` and `/api/agent/runs/{id}/events` backend APIs to populate this view.
-        </div>
+      <Panel title="Billing analysis" action={<span className="live"><i /> FREE MODEL</span>}>
+        <form className="agent-analysis-form" onSubmit={runAnalysis}>
+          <label htmlFor="agent-analysis-question">Question</label>
+          <textarea
+            id="agent-analysis-question"
+            value={question}
+            onChange={(event) => setQuestion(event.target.value)}
+            maxLength={4000}
+            minLength={5}
+            rows={3}
+            required
+            disabled={!accountId || analysisLoading}
+          />
+          {!accountId && <small>Select an AWS account before running an analysis.</small>}
+          <button className="primary-btn" type="submit" disabled={!accountId || analysisLoading || question.trim().length < 5}>
+            <BrainCircuit size={15} /> {analysisLoading ? "Analyzing…" : "Run account analysis"}
+          </button>
+        </form>
+        {analysisError && <p className="agent-analysis-error" role="alert">{analysisError}</p>}
+        {analysis && <div className="agent-analysis-result" aria-live="polite">{analysis}</div>}
       </Panel>
     </>
   );
@@ -2164,7 +2265,7 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
           )}
 
           {!loading && page === "Agent Activity" && (
-            <AgentActivity />
+            <AgentActivity accountId={accountId} />
           )}
 
           {!loading && page === "Approvals" && (
@@ -2209,7 +2310,9 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
 
       {drawerRec && (
         <RecommendationDrawer
+          key={drawerRec.backendId || drawerRec.id}
           rec={drawerRec}
+          accountId={accountId}
           currency={currency}
           close={() => setDrawerRec(null)}
           onApprove={() =>

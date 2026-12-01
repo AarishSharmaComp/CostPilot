@@ -4,6 +4,7 @@ import com.costpilot.aws.entity.AwsAccount;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
@@ -13,6 +14,7 @@ import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
 import software.amazon.awssdk.services.sts.model.AssumeRoleResponse;
 import software.amazon.awssdk.services.sts.model.Credentials;
+import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
 import software.amazon.awssdk.services.sts.model.StsException;
 
 import java.time.Instant;
@@ -34,7 +36,12 @@ import static org.mockito.Mockito.when;
 class AwsEc2ClientFactoryTest {
 
     private final StsClient stsClient = mock(StsClient.class);
-    private final AwsEc2ClientFactory factory = new AwsEc2ClientFactory(stsClient);
+    private final ProfileCredentialsProvider sourceCredentialsProvider =
+            mock(ProfileCredentialsProvider.class);
+    private final AwsEc2ClientFactory factory = new AwsEc2ClientFactory(
+            stsClient,
+            sourceCredentialsProvider
+    );
 
     @AfterEach
     void closeCredentialProviders() {
@@ -51,6 +58,10 @@ class AwsEc2ClientFactoryTest {
                 "444455556666",
                 "arn:aws:iam::444455556666:role/CostPilotReadRole"
         );
+        when(stsClient.getCallerIdentity()).thenReturn(sourceIdentity(
+                "999900001111",
+                "arn:aws:iam::999900001111:user/costpilot-source"
+        ));
         AtomicInteger responseNumber = new AtomicInteger();
         when(stsClient.assumeRole(any(AssumeRoleRequest.class)))
                 .thenAnswer(invocation -> assumedCredentials(responseNumber.incrementAndGet()));
@@ -95,6 +106,51 @@ class AwsEc2ClientFactoryTest {
                 accountB.getRoleArn(),
                 requestCaptor.getAllValues().get(1).roleArn()
         );
+        verify(stsClient).getCallerIdentity();
+    }
+
+    @Test
+    void alreadyAssumedTargetRoleReusesSourceCredentialsWithoutSelfAssuming() {
+        AwsAccount account = account(
+                "111122223333",
+                "arn:aws:iam::111122223333:role/CostPilotReadRole"
+        );
+        when(stsClient.getCallerIdentity()).thenReturn(sourceIdentity(
+                "111122223333",
+                "arn:aws:sts::111122223333:assumed-role/CostPilotReadRole/source-profile-session"
+        ));
+
+        AwsCredentialsProvider provider = factory.credentialsProvider(account);
+
+        assertSame(sourceCredentialsProvider, provider);
+        try (CostExplorerClient costExplorerClient =
+                     factory.createCostExplorerClient(account)) {
+            assertSame(
+                    sourceCredentialsProvider,
+                    costExplorerClient.serviceClientConfiguration().credentialsProvider()
+            );
+        }
+        verify(stsClient).getCallerIdentity();
+        verify(stsClient, never()).assumeRole(any(AssumeRoleRequest.class));
+    }
+
+    @Test
+    void sameAccountButDifferentSourceRoleStillAssumesConfiguredTargetRole() {
+        AwsAccount account = account(
+                "111122223333",
+                "arn:aws:iam::111122223333:role/CostPilotReadRole"
+        );
+        when(stsClient.getCallerIdentity()).thenReturn(sourceIdentity(
+                "111122223333",
+                "arn:aws:sts::111122223333:assumed-role/CostPilotDeveloper/source-profile-session"
+        ));
+        when(stsClient.assumeRole(any(AssumeRoleRequest.class)))
+                .thenReturn(assumedCredentials(1));
+
+        AwsCredentialsProvider provider = factory.credentialsProvider(account);
+
+        assertNotSame(sourceCredentialsProvider, provider);
+        verify(stsClient).assumeRole(any(AssumeRoleRequest.class));
     }
 
     @Test
@@ -126,6 +182,23 @@ class AwsEc2ClientFactoryTest {
                 IllegalArgumentException.class,
                 () -> factory.createClient(mismatched, Region.US_EAST_1.id())
         );
+        verify(stsClient, never()).getCallerIdentity();
+        verify(stsClient, never()).assumeRole(any(AssumeRoleRequest.class));
+    }
+
+    @Test
+    void sourceIdentityFailureDoesNotFallBackToUnverifiedSourceCredentials() {
+        AwsAccount account = account(
+                "111122223333",
+                "arn:aws:iam::111122223333:role/CostPilotReadRole"
+        );
+        when(stsClient.getCallerIdentity())
+                .thenThrow(new IllegalStateException("source identity unavailable"));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> factory.credentialsProvider(account)
+        );
         verify(stsClient, never()).assumeRole(any(AssumeRoleRequest.class));
     }
 
@@ -135,6 +208,10 @@ class AwsEc2ClientFactoryTest {
                 "111122223333",
                 "arn:aws:iam::111122223333:role/CostPilotReadRole"
         );
+        when(stsClient.getCallerIdentity()).thenReturn(sourceIdentity(
+                "999900001111",
+                "arn:aws:iam::999900001111:user/costpilot-source"
+        ));
         when(stsClient.assumeRole(any(AssumeRoleRequest.class)))
                 .thenThrow(StsException.builder()
                         .message("AccessDenied")
@@ -167,6 +244,14 @@ class AwsEc2ClientFactoryTest {
                         .sessionToken("test-session-" + suffix)
                         .expiration(Instant.now().plusSeconds(3600))
                         .build())
+                .build();
+    }
+
+    private GetCallerIdentityResponse sourceIdentity(String accountId, String arn) {
+        return GetCallerIdentityResponse.builder()
+                .account(accountId)
+                .arn(arn)
+                .userId("source-user-id")
                 .build();
     }
 }

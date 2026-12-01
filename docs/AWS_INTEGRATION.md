@@ -4,9 +4,9 @@ No AWS calls were made during this audit. This document describes SDK usage foun
 
 ## Identity and account configuration
 
-The account API stores `accountId`, display name, optional `roleArn`, status, and default region. `roleArn` is returned by account API responses. It is not used to create clients or call STS. `AwsConfig` builds `ProfileCredentialsProvider` with the literal profile name `costpilot`; setting `AWS_PROFILE` in the shell does not change that explicit provider. Region-specific clients reuse this provider.
+The account API stores `accountId`, display name, `roleArn`, status, and default region. `AwsEc2ClientFactory` uses the configured role ARN to create STS AssumeRole credentials for EC2, CloudWatch, CloudTrail, and Cost Explorer clients, after validating that the ARN account matches the stored account. The source credentials still come from the literal local profile name `costpilot`; setting `AWS_PROFILE` in the shell does not change that explicit provider. When the source identity is already the configured target role, the factory reuses its source credentials instead of attempting a self-assume.
 
-This is a local single-profile integration, not multi-account IAM role integration. Account IDs from the database are not proof that the SDK is operating in that AWS account. Do not treat current account selection as an AWS security boundary.
+Account-specific role assumption is implemented in source and covered by mocked tests, but has not been verified against AWS. The source identity is still a local `costpilot` profile. Cost Explorer requests do not add a `LINKED_ACCOUNT` filter, so the returned billing scope depends on the assumed role's Cost Explorer visibility and should be verified before relying on multi-account cost attribution.
 
 ## Service calls found
 
@@ -14,12 +14,12 @@ This is a local single-profile integration, not multi-account IAM role integrati
 |---|---|---|
 | EC2 | `DescribeRegions` | Sync enabled regions from the configured identity. |
 | EC2 | `DescribeInstances` paginator | Discover instance state, type, AZ, launch time, name tag, and tags for active stored regions. |
-| EC2 | `DescribeInstanceTypes` | Present only in pre-existing uncommitted local edits; fetch CPU/memory/architecture/family metadata. Current sync overwrites the metadata before save. |
-| Cost Explorer | `GetCostAndUsage` | Recent-cost route and daily sync grouped by service/record type; no linked-account filter and no response pagination in sync. |
+| EC2 | `DescribeInstanceTypes` | Fetch CPU/memory/architecture/family metadata for recommendation context. |
+| Cost Explorer | `GetCostAndUsage` | Recent-cost route and daily sync grouped by service/record type; no explicit linked-account filter. Daily sync follows pagination tokens; the recent-cost route currently reads one response page. |
 | Cost Explorer | `GetCostForecast` | Current-month remaining forecast. |
 | CloudWatch | `GetMetricData` | Seven days of five-minute average EC2 CPU utilization, manually syncable and persisted. |
 | CloudTrail | `LookupEvents` paginator | Query 90 days of `TerminateInstances` history per active region and reconcile known resources. |
-| STS | Dependency only | No STS client call or role assumption found. |
+| STS | `GetCallerIdentity`, `AssumeRole` | Resolve source identity and assume the stored account role for AWS resource calls. |
 
 The code appears to require read permissions equivalent to `ec2:DescribeRegions`, `ec2:DescribeInstances`, `ec2:DescribeInstanceTypes` (for the local edit), `ce:GetCostAndUsage`, `ce:GetCostForecast`, `cloudwatch:GetMetricData`, and `cloudtrail:LookupEvents`. This list is inferred from SDK calls; it is not a reviewed or tested IAM policy. No IAM policy was inspected or changed.
 
@@ -33,13 +33,13 @@ The code appears to require read permissions equivalent to `ec2:DescribeRegions`
 
 ## AWS integration risks
 
-1. **Account mismatch:** one local profile is reused for every stored account; role ARNs are ignored.
-2. **Cost attribution:** Cost Explorer results are not filtered by linked account, but are saved against the account whose sync was requested.
-3. **Incomplete billing pages:** cost sync does not follow `nextPageToken`.
+1. **Role verification:** AssumeRole is implemented but has not been verified against AWS; the bootstrap identity remains the local `costpilot` profile.
+2. **Cost attribution:** Cost Explorer results are not explicitly filtered by linked account, but are saved against the account whose sync was requested. Confirm the assumed role sees only intended account data.
+3. **Recent-cost paging:** daily cost sync follows `nextPageToken`; the separate recent-cost route currently reads one response page.
 4. **Permission uncertainty:** there is no least-privilege policy document or automated permission check. CloudTrail and `DescribeInstanceTypes` add requirements beyond the README's basic EC2/Cost Explorer/CloudWatch list.
 5. **Data staleness:** metrics are not scheduled or included in the resource sync flow; existing metric datapoints are skipped rather than refreshed.
-6. **Cost/API exposure:** all Spring endpoints are currently public, including routes that trigger AWS reads and database writes.
+6. **Cost/API exposure:** business Spring endpoints require an `ADMIN` session and writes require CSRF. Account membership checks are not implemented, so administrators can access any stored account.
 
 ## Safe development expectations
 
-Use read-only test accounts and short-lived role credentials when cross-account access is implemented. Validate account and region identity before persisting results. Do not infer that successful local-profile calls verify role-based account integration.
+Use read-only test accounts and short-lived role credentials. Verify assumed role identity and Cost Explorer visibility before relying on cost attribution. Do not infer that mocked tests or successful local-profile calls verify live AWS access.
