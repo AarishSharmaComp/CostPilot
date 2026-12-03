@@ -22,6 +22,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -86,14 +87,22 @@ class AwsEc2ClientFactoryTest {
                      accountB, Region.US_EAST_1.id());
              CostExplorerClient costExplorerB = factory.createCostExplorerClient(accountB)) {
 
-            assertSame(providerA, ec2A.serviceClientConfiguration().credentialsProvider());
-            assertSame(providerA, cloudWatchA.serviceClientConfiguration().credentialsProvider());
-            assertSame(providerA, cloudTrailA.serviceClientConfiguration().credentialsProvider());
-            assertSame(providerA, costExplorerA.serviceClientConfiguration().credentialsProvider());
-            assertSame(providerB, ec2B.serviceClientConfiguration().credentialsProvider());
-            assertSame(providerB, cloudWatchB.serviceClientConfiguration().credentialsProvider());
-            assertSame(providerB, cloudTrailB.serviceClientConfiguration().credentialsProvider());
-            assertSame(providerB, costExplorerB.serviceClientConfiguration().credentialsProvider());
+            assertClientCredentialsProvider(providerA,
+                    ec2A.serviceClientConfiguration().credentialsProvider());
+            assertClientCredentialsProvider(providerA,
+                    cloudWatchA.serviceClientConfiguration().credentialsProvider());
+            assertClientCredentialsProvider(providerA,
+                    cloudTrailA.serviceClientConfiguration().credentialsProvider());
+            assertClientCredentialsProvider(providerA,
+                    costExplorerA.serviceClientConfiguration().credentialsProvider());
+            assertClientCredentialsProvider(providerB,
+                    ec2B.serviceClientConfiguration().credentialsProvider());
+            assertClientCredentialsProvider(providerB,
+                    cloudWatchB.serviceClientConfiguration().credentialsProvider());
+            assertClientCredentialsProvider(providerB,
+                    cloudTrailB.serviceClientConfiguration().credentialsProvider());
+            assertClientCredentialsProvider(providerB,
+                    costExplorerB.serviceClientConfiguration().credentialsProvider());
         }
 
         var requestCaptor = org.mockito.ArgumentCaptor.forClass(AssumeRoleRequest.class);
@@ -125,7 +134,7 @@ class AwsEc2ClientFactoryTest {
         assertSame(sourceCredentialsProvider, provider);
         try (CostExplorerClient costExplorerClient =
                      factory.createCostExplorerClient(account)) {
-            assertSame(
+            assertClientCredentialsProvider(
                     sourceCredentialsProvider,
                     costExplorerClient.serviceClientConfiguration().credentialsProvider()
             );
@@ -233,6 +242,14 @@ class AwsEc2ClientFactoryTest {
         account.setAccountId(accountId);
         account.setRoleArn(roleArn);
         return account;
+    }
+
+    private void assertClientCredentialsProvider(
+            AwsCredentialsProvider sharedProvider,
+            Object clientProvider
+    ) {
+        assertNotSame(sharedProvider, clientProvider);
+        assertFalse(clientProvider instanceof AutoCloseable);
     }
 
     private AssumeRoleResponse assumedCredentials(int responseNumber) {

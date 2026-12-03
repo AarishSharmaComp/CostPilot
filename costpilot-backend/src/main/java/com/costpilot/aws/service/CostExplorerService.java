@@ -6,6 +6,9 @@ import com.costpilot.aws.repository.AwsAccountRepository;
 import org.springframework.stereotype.Service;
 import software.amazon.awssdk.services.costexplorer.CostExplorerClient;
 import software.amazon.awssdk.services.costexplorer.model.DateInterval;
+import software.amazon.awssdk.services.costexplorer.model.Dimension;
+import software.amazon.awssdk.services.costexplorer.model.DimensionValues;
+import software.amazon.awssdk.services.costexplorer.model.Expression;
 import software.amazon.awssdk.services.costexplorer.model.GetCostAndUsageRequest;
 import software.amazon.awssdk.services.costexplorer.model.GetCostAndUsageResponse;
 import software.amazon.awssdk.services.costexplorer.model.Group;
@@ -64,6 +67,7 @@ public class CostExplorerService {
                 .granularity("DAILY")
                 .metrics("UnblendedCost", "AmortizedCost", "NetUnblendedCost")
                 .groupBy(groupDefinition)
+                .filter(linkedAccountFilter(account))
                 .build();
 
         GetCostAndUsageResponse response;
@@ -110,6 +114,7 @@ public class CostExplorerService {
                         .build())
                 .granularity(Granularity.MONTHLY)
                 .metrics("UnblendedCost")
+                .filter(linkedAccountFilter(account))
                 .build();
 
         GetCostForecastRequest forecastRequest = GetCostForecastRequest.builder()
@@ -119,6 +124,7 @@ public class CostExplorerService {
                         .build())
                 .metric(Metric.UNBLENDED_COST)
                 .granularity(Granularity.MONTHLY)
+                .filter(linkedAccountFilter(account))
                 .build();
 
         BigDecimal actualCost = BigDecimal.ZERO;
@@ -180,6 +186,15 @@ public class CostExplorerService {
         return currency == null || currency.isBlank()
                 ? null
                 : currency.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private Expression linkedAccountFilter(AwsAccount account) {
+        return Expression.builder()
+                .dimensions(DimensionValues.builder()
+                        .key(Dimension.LINKED_ACCOUNT)
+                        .values(account.getAccountId())
+                        .build())
+                .build();
     }
 
     private ResponseStatusException currencyUnavailable() {

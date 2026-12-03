@@ -27,4 +27,10 @@ public class CloudWatchMetricController {
 
         return "Synchronized " + savedCount + " CPU metric records";
     }
+
+    @PostMapping("/{resourceId}/metrics/sync")
+    public String syncMetrics(@PathVariable UUID resourceId) {
+        int savedCount = cloudWatchMetricService.syncMetrics(resourceId);
+        return "Synchronized " + savedCount + " metric records";
+    }
 }

@@ -8,6 +8,7 @@ import time
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
 import httpx
+import httpx2
 from langchain_openai import ChatOpenAI
 
 FREE_OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free"
@@ -64,7 +65,7 @@ def build_llm(
         # DNS retry is handled below so only failures known to occur before a
         # request reaches OpenRouter are retried.
         max_retries=0,
-        timeout=httpx.Timeout(
+        timeout=httpx2.Timeout(
             connect=10.0,
             read=105.0,
             write=20.0,

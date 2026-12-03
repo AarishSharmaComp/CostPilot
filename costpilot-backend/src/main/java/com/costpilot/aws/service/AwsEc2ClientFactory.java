@@ -4,12 +4,12 @@ import jakarta.annotation.PreDestroy;
 import com.costpilot.aws.entity.AwsAccount;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
-import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 import software.amazon.awssdk.services.costexplorer.CostExplorerClient;
+import software.amazon.awssdk.services.pricing.PricingClient;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.auth.StsAssumeRoleCredentialsProvider;
 import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
@@ -31,14 +31,14 @@ public class AwsEc2ClientFactory {
     );
 
     private final StsClient stsClient;
-    private final ProfileCredentialsProvider sourceCredentialsProvider;
+    private final AwsCredentialsProvider sourceCredentialsProvider;
     private final ConcurrentMap<ProviderKey, AwsCredentialsProvider>
             credentialsProviders = new ConcurrentHashMap<>();
     private volatile SourceIdentity cachedSourceIdentity;
 
     public AwsEc2ClientFactory(
             StsClient stsClient,
-            ProfileCredentialsProvider sourceCredentialsProvider
+            AwsCredentialsProvider sourceCredentialsProvider
     ) {
         this.stsClient = stsClient;
         this.sourceCredentialsProvider = sourceCredentialsProvider;
@@ -48,7 +48,7 @@ public class AwsEc2ClientFactory {
 
         return Ec2Client.builder()
                 .region(Region.of(regionCode))
-                .credentialsProvider(credentialsProvider(account))
+                .credentialsProvider(clientCredentialsProvider(account))
                 .build();
     }
 
@@ -58,7 +58,7 @@ public class AwsEc2ClientFactory {
     ) {
         return CloudTrailClient.builder()
                 .region(Region.of(regionCode))
-                .credentialsProvider(credentialsProvider(account))
+                .credentialsProvider(clientCredentialsProvider(account))
                 .build();
     }
 
@@ -68,15 +68,37 @@ public class AwsEc2ClientFactory {
     ) {
         return CloudWatchClient.builder()
                 .region(Region.of(regionCode))
-                .credentialsProvider(credentialsProvider(account))
+                .credentialsProvider(clientCredentialsProvider(account))
                 .build();
     }
 
     public CostExplorerClient createCostExplorerClient(AwsAccount account) {
         return CostExplorerClient.builder()
                 .region(Region.US_EAST_1)
-                .credentialsProvider(credentialsProvider(account))
+                .credentialsProvider(clientCredentialsProvider(account))
                 .build();
+    }
+
+    public PricingClient createPricingClient() {
+        return PricingClient.builder()
+                .region(Region.US_EAST_1)
+                .credentialsProvider(nonClosingCredentialsProvider(sourceCredentialsProvider))
+                .build();
+    }
+
+    private AwsCredentialsProvider clientCredentialsProvider(AwsAccount account) {
+        return nonClosingCredentialsProvider(credentialsProvider(account));
+    }
+
+    /**
+     * Service clients are created for individual sync operations and closed afterwards.
+     * Do not let those clients close credential providers that this factory shares across
+     * requests; profile providers can own the STS client needed to refresh source credentials.
+     */
+    private static AwsCredentialsProvider nonClosingCredentialsProvider(
+            AwsCredentialsProvider delegate
+    ) {
+        return delegate::resolveCredentials;
     }
 
     AwsCredentialsProvider credentialsProvider(AwsAccount account) {

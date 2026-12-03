@@ -155,84 +155,80 @@ public class AwsResourceSyncService {
                                             : null
                             );
 
-                            resource.setInstanceType(
-                                    instance.instanceTypeAsString()
-                            );
+                            String instanceType = instance.instanceTypeAsString();
+                            resource.setInstanceType(instanceType);
 
-                            if (instance.placement() != null) {
-
-                                resource.setAvailabilityZone(
-                                        instance.placement()
-                                                .availabilityZone()
-                                );
-                            }
+                            String availabilityZone = instance.placement() == null
+                                    ? null
+                                    : instance.placement().availabilityZone();
+                            // Clear a previous value when AWS no longer returns it;
+                            // keeping a stale AZ would misstate the current snapshot.
+                            resource.setAvailabilityZone(availabilityZone);
 
                             resource.setTerraformManaged(false);
 
                             resource.setTerraformAddress(null);
 
-                            // Fetch AWS EC2 instance specifications
-var specification =
-        ec2InstanceSpecificationService.getInstanceSpecification(
-                awsAccount,
-                regionCode,
-                instance.instanceTypeAsString()
-        );
+                            // Merge into the existing JSON document so metadata owned
+                            // by other features survives each inventory refresh.
+                            Map<String, Object> metadata = readExistingMetadata(
+                                    resource.getMetadata()
+                            );
+                            metadata.put(
+                                    Ec2InstanceSnapshot.METADATA_KEY,
+                                    Ec2InstanceSnapshot.from(instance, regionCode)
+                            );
 
-// Preserve existing metadata
-Map<String, Object> metadata = new LinkedHashMap<>();
+                            // A nullable instance type is a valid incomplete AWS
+                            // response. Do not make a lookup with null or invent
+                            // specifications; the snapshot validator will reject it.
+                            if (instanceType != null && !instanceType.isBlank()) {
+                                var specification =
+                                        ec2InstanceSpecificationService.getInstanceSpecification(
+                                                awsAccount,
+                                                regionCode,
+                                                instanceType
+                                        );
 
-if (resource.getMetadata() != null
-        && !resource.getMetadata().isBlank()) {
+                                Map<String, Object> ec2Specifications =
+                                        new LinkedHashMap<>();
+                                ec2Specifications.put("instanceType", instanceType);
+                                ec2Specifications.put(
+                                        "vCPUs",
+                                        ec2InstanceSpecificationService
+                                                .getVCpuCount(specification)
+                                );
+                                ec2Specifications.put(
+                                        "memoryGiB",
+                                        ec2InstanceSpecificationService
+                                                .getMemoryInGiB(specification)
+                                );
+                                ec2Specifications.put(
+                                        "supportedArchitectures",
+                                        ec2InstanceSpecificationService
+                                                .getSupportedArchitectures(specification)
+                                );
+                                ec2Specifications.put(
+                                        "instanceFamily",
+                                        ec2InstanceSpecificationService
+                                                .getInstanceFamily(specification)
+                                );
 
-    try {
-        metadata = objectMapper.readValue(
-                resource.getMetadata(),
-                new TypeReference<Map<String, Object>>() {}
-        );
-    } catch (JsonProcessingException e) {
-        throw new IllegalStateException(
-                "Failed to read existing EC2 resource metadata",
-                e
-        );
-    }
-}
+                                // Replace type-specific data on a confirmed type
+                                // change, while retaining it if AWS omits the type.
+                                metadata.put("ec2Specifications", ec2Specifications);
+                            }
 
-// Store EC2 specifications
-Map<String, Object> ec2Specifications = new LinkedHashMap<>();
-
-ec2Specifications.put(
-        "vCPUs",
-        ec2InstanceSpecificationService.getVCpuCount(specification)
-);
-
-ec2Specifications.put(
-        "memoryGiB",
-        ec2InstanceSpecificationService.getMemoryInGiB(specification)
-);
-
-ec2Specifications.put(
-        "supportedArchitectures",
-        ec2InstanceSpecificationService.getSupportedArchitectures(specification)
-);
-
-ec2Specifications.put(
-        "instanceFamily",
-        ec2InstanceSpecificationService.getInstanceFamily(specification)
-);
-
-metadata.put("ec2Specifications", ec2Specifications);
-
-try {
-    resource.setMetadata(
-            objectMapper.writeValueAsString(metadata)
-    );
-} catch (JsonProcessingException e) {
-    throw new RuntimeException(
-            "Failed to serialize EC2 specifications",
-            e
-    );
-}
+                            try {
+                                resource.setMetadata(
+                                        objectMapper.writeValueAsString(metadata)
+                                );
+                            } catch (JsonProcessingException e) {
+                                throw new IllegalStateException(
+                                        "Failed to serialize EC2 resource metadata",
+                                        e
+                                );
+                            }
 
                             if (instance.launchTime() != null) {
 
@@ -311,6 +307,31 @@ resourceTagRepository.flush();
 
         return synchronizedCount;
     }
+
+    private Map<String, Object> readExistingMetadata(String metadataJson) {
+        if (metadataJson == null || metadataJson.isBlank()) {
+            return new LinkedHashMap<>();
+        }
+
+        try {
+            Map<String, Object> existing = objectMapper.readValue(
+                    metadataJson,
+                    new TypeReference<Map<String, Object>>() {}
+            );
+            if (existing == null) {
+                throw new IllegalStateException(
+                        "Existing EC2 resource metadata must be a JSON object"
+                );
+            }
+            return new LinkedHashMap<>(existing);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(
+                    "Failed to read existing EC2 resource metadata",
+                    e
+            );
+        }
+    }
+
     private int syncTerminatedInstances(
         UUID awsAccountId,
         String regionCode,

@@ -1,0 +1,14 @@
+services:
+  backend:
+    ports:
+      - "8080:8080"
+    volumes:
+      - "${HOME}/.aws:/root/.aws:ro"
+    environment:
+      AWS_PROFILE: costpilot
+      SESSION_COOKIE_SECURE: "false"
+      SERVER_SERVLET_SESSION_COOKIE_SECURE: "false"
+
+  frontend:
+    ports:
+      - "3000:80"

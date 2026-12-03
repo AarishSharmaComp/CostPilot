@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import httpx
+import httpx2
 
 from app.llm import (
     DNS_RETRY_DELAYS_SECONDS,
@@ -31,7 +32,7 @@ class LlmNetworkResilienceTests(unittest.TestCase):
         timeout = options["timeout"]
         self.assertEqual(0, options["max_retries"])
         self.assertEqual({"effort": "low"}, options["reasoning"])
-        self.assertIsInstance(timeout, httpx.Timeout)
+        self.assertIsInstance(timeout, httpx2.Timeout)
         self.assertEqual(10.0, timeout.connect)
         self.assertEqual(105.0, timeout.read)
         self.assertEqual(20.0, timeout.write)

@@ -27,8 +27,11 @@ OpenRouter's free model page warns against sending confidential or personal data
 | POST | `/api/agent/chat` | `{ "message": "...", "accountId": "<uuid>" }` | `{ "response": "..." }` |
 | POST | `/api/agent/analyze` | `{ "question": "...", "accountId": "<uuid>" }` | `{ "analysis": "..." }` |
 | POST | `/api/agent/validate-recommendation` | `{ "recommendationId": "<uuid>", "accountId": "<uuid>" }` | A typed advisory review with status, reasoning, missing evidence, confidence adjustment, suggested action, and safety concerns. |
+| POST | `/api/agent/email/account/{accountId}` | `{ "sections": ["SPEND", "RESOURCES", "RECOMMENDATIONS"], "instructions": "optional note" }` | Sends the selected account snapshot to the fixed recipient `campusconnektt@gmail.com` through Resend after an explicit dashboard action. |
 
 Spring loads billing records itself and checks that a recommendation belongs to the selected account. The browser cannot submit arbitrary billing context or arbitrary recommendation content to the internal service.
+
+The dashboard's **Email account update** panel sends the selected spend, resource inventory, and/or recommendation sections from CostPilot's stored account data. The recipient is fixed in both the UI and backend; the optional note is entered in the dashboard. Sending is immediate and user initiated; this feature does not monitor a threshold or send automatically. Spring calls Resend directly, and account data for this email is not sent to the OpenRouter model.
 
 ## Internal FastAPI API
 
@@ -40,9 +43,7 @@ The OpenRouter API key is required for inference but not for importing the FastA
 
 Copy `agent-service/.env.example` to `agent-service/.env` for local development and set `OPENROUTER_API_KEY` there, or inject it through the agent process environment. `.env` is ignored by Git. Keep the key on the Python service only; never add it to JavaScript, a `VITE_*` variable, source control, logs, or API responses. `OPENROUTER_MODEL` must remain exactly `nvidia/nemotron-3.5-super-vl:free`; `OPENROUTER_BASE_URL` must remain `https://openrouter.ai/api/v1`.
 
-Set `COSTPILOT_AGENT_SERVICE_SECRET` in the process environment for both Spring Boot and FastAPI. Use the same randomly generated value for both services, with at least 32 bytes. The secret is not stored in this repository or in `.env`. For local development, inject it into both IDE run configurations or export it in the environment used to launch both services.
-
-For this workspace, the one-time generated local value is stored in the owner-readable file `/private/tmp/costpilot-agent-env.sh`, outside the repository. Run `source /private/tmp/costpilot-agent-env.sh` in each terminal before starting Spring Boot or FastAPI. Sourcing the same file gives both processes the same environment variable without adding it to project files.
+Set the same randomly generated `COSTPILOT_AGENT_SERVICE_SECRET` (at least 32 bytes) in the repository root `.env` and `agent-service/.env` for local development. Spring loads the root `.env` when started from `costpilot-backend/`; FastAPI loads `agent-service/.env`. Process environment variables take precedence. Both files are ignored by Git. Compose reads the root `.env` and passes the same value to Spring and FastAPI.
 
 Spring properties:
 
@@ -50,6 +51,10 @@ Spring properties:
 - `COSTPILOT_AGENT_SERVICE_SECRET` — required internal header secret. The `prod` Spring profile requires it at startup.
 - `COSTPILOT_AGENT_CONNECT_TIMEOUT` — connection timeout, default `3s`.
 - `COSTPILOT_AGENT_READ_TIMEOUT` — response timeout, default `120s`.
+- `COSTPILOT_RESEND_API_KEY` — Resend API key; keep it in the backend environment only.
+- `COSTPILOT_EMAIL_FROM` — sender address; defaults to Resend's `onboarding@resend.dev` test sender.
+
+The Compose backend receives both Resend variables from the root `.env`. For local startup, put `COSTPILOT_RESEND_API_KEY` in the root `.env`; the default sender needs no custom domain. Resend's built-in test sender can deliver only to the email address on your Resend account. Sending to another recipient requires a verified sending domain and a sender address on that domain. Resend accepts application emails through its authenticated HTTPS email endpoint; do not place its API key in browser code or expose it through an API response.
 
 If the internal secret is absent, Spring refuses to call FastAPI and FastAPI rejects internal routes. FastAPI returns `401` for a missing header, `403` for a wrong secret, and `503` if its internal secret is not configured. Spring maps upstream failures and invalid responses to a generic `503` without forwarding provider details.
 
@@ -58,8 +63,8 @@ Keep FastAPI private to the application network in production and use TLS betwee
 ## Local startup
 
 1. Start PostgreSQL with the pre-created `costpilot` database and expected schema.
-2. Start FastAPI from `agent-service/` with the OpenRouter key and shared internal secret in its process environment.
-3. Start Spring Boot with the same `COSTPILOT_AGENT_SERVICE_SECRET` and `COSTPILOT_AGENT_URL=http://localhost:8000`.
+2. Put the OpenRouter key and shared internal secret in `agent-service/.env`, then start FastAPI from `agent-service/`.
+3. Put the same shared internal secret in the root `.env`, then start Spring Boot from `costpilot-backend/`; it imports the parent `.env`. Set `COSTPILOT_AGENT_URL=http://localhost:8000` if the agent uses a nondefault address.
 4. Start Vite from the quoted `costpilot-frontend ` directory. Its `/api` proxy targets Spring on port 8080.
 
 `GET http://localhost:8000/health` confirms the agent is running and reports whether inference is configured. It does not send a model request. No live OpenRouter request is part of application startup.

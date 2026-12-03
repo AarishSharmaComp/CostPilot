@@ -20,11 +20,11 @@ Filter Cost Explorer to the intended linked account, consume all response pages,
 
 ## 5. Finish resource and metric lifecycle
 
-Add metric synchronization to a controlled scheduler or explicit UI action, refresh revised datapoints, and define metric pagination/aggregation. Preserve Terraform and metadata fields during discovery refresh. Populate environment from actual tags, include tags in resource DTOs if needed, and verify CloudTrail reconciliation with representative successful and failed events. Fix the local EC2-spec metadata overwrite before treating that enhancement as complete.
+Metric collection now has a configurable 14-day window, five-minute periods, CloudWatch pagination, coverage/freshness summaries, and CPU, network, instance-store disk, instance-level EBS, and optional CWAgent memory inputs. Remaining work is to connect it to a controlled scheduler or explicit UI action and refresh datapoints when AWS revises them. Preserve Terraform fields during discovery refresh, populate environment from actual tags, include tags in resource DTOs if needed, and verify CloudTrail reconciliation with representative successful and failed events. EC2 snapshot/specification metadata now merges with existing metadata without a schema change.
 
 ## 6. Make recommendations evidence-safe and actionable
 
-Correct the evidence interval descriptions, include a stated sample-coverage rule, add target configuration only when technically supported, and calculate cost/savings only from defensible cost data. Derive risk and production dependence from evidence. Add persisted lifecycle endpoints and audit history before presenting approval actions as operational.
+Keep evidence intervals and sample-coverage rules clear, calculate savings only from defensible prices, and derive risk from available evidence. Persisted approval/resize actions and audit history are now wired; continue validating their safety against representative AWS accounts before expanding automated actions.
 
 ## 7. Complete the agent boundary
 
@@ -32,7 +32,7 @@ The first account-scoped integration is now wired: browser requests go through S
 
 ## 8. Repair and clarify frontend behavior
 
-Fix the Forecast render-time `costTrend` reference, scope all dashboard/cost requests to the selected account, wire or label region filtering, and synchronize the data the pages display. Filter Approvals to appropriate statuses. Keep Terraform, audit, run-history, and savings UI clearly unavailable until backing APIs exist. Split the large JavaScript bundle where useful.
+Fix the Forecast render-time `costTrend` reference, scope all dashboard/cost requests to the selected account, wire or label region filtering, and synchronize the data the pages display. Keep audit history account-scoped and connected to recorded events. Terraform and run-history actions still need backing APIs. Split the large JavaScript bundle where useful.
 
 ## 9. Add CI and correct setup documentation
 

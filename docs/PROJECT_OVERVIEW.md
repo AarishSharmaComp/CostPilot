@@ -43,7 +43,7 @@ Backend unit and service tests are present, and the agent service has `unittest`
 ## What currently runs in code
 
 - The Spring Boot API exposes health, account CRUD, region and EC2 synchronization, cost analytics, dashboard, metric, and recommendation endpoints.
-- Cost Explorer aggregate data is persisted in `cost_records`; EC2 inventory, tags, and CloudWatch CPU points have corresponding JPA entities and repositories.
+- Cost Explorer aggregate data is persisted in `cost_records`; EC2 inventory, tags, and CloudWatch CPU, network, disk, instance-level EBS, and optional CWAgent memory points have corresponding JPA entities and repositories. Metric quality summaries are computed from stored observations.
 - A scheduled job attempts cost sync for every stored account at startup plus one minute and then every six hours.
 - A rule engine can create pending EC2 rightsizing review recommendations using stored CPU measurements.
 - The React UI reads several of these APIs and has pages for dashboard, recommendations, resources, a resource detail view, forecast, approvals, Terraform center, agent activity, and audit log.
@@ -51,7 +51,7 @@ Backend unit and service tests are present, and the agent service has `unittest`
 
 ## Important limits
 
-The source contains functionality, but most application features have not been verified against a running PostgreSQL database, AWS account, or LLM provider. AWS clients start from the local `costpilot` profile and assume each account's stored role ARN; live role access is unverified. Cost Explorer requests do not explicitly filter to a linked account, so multi-account billing attribution still needs live validation. CloudWatch metric sync is a manual endpoint and is not part of the frontend's “Sync AWS” action. Approval mutations, Terraform execution, audit-event APIs, and agent-run history are absent.
+The source contains functionality, but most application features have not been verified against a live AWS account or LLM provider. AWS clients start from the local `costpilot` profile and assume each account's stored role ARN; live role access is unverified. Cost Explorer requests do not explicitly filter to a linked account, so multi-account billing attribution still needs live validation. CloudWatch metric sync is a manual endpoint and is not part of the frontend's “Sync AWS” action; its focused Java tests are present but could not execute because Surefire dependencies were unavailable. Recommendation approval and audit-event APIs now exist; Terraform execution and agent-run history are absent. Audit history records AWS syncs, generated recommendations, decisions, and resize-job transitions.
 
 The frontend folder is literally named `costpilot-frontend ` with a trailing space. Commands and paths in older README text that use `costpilot-frontend` without the space do not address the checked-in folder.
 

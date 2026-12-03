@@ -3,9 +3,9 @@ import { createRoot } from "react-dom/client";
 import {
   Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bot, Bell,
   BrainCircuit, Check, ChevronDown, ChevronRight, ChevronLeft, CircleDollarSign,
-  Database, FileCode2, HardDrive, LayoutDashboard, ListChecks, Menu,
-  RefreshCw, Search, Server, ShieldCheck, Sparkles, Terminal, UserRound,
-  Eye, EyeOff, LogOut, X, Zap, TrendingDown, TrendingUp
+  Database, FileCode2, HardDrive, LayoutDashboard, ListChecks, Mail, Menu,
+  RefreshCw, Search, Send, Server, ShieldCheck, Sparkles, Terminal, UserRound,
+  Eye, EyeOff, LogOut, Plus, X, Zap, TrendingDown, TrendingUp
 } from "lucide-react";
 import {
   AreaChart, Area, LineChart, Line, CartesianGrid,
@@ -13,6 +13,8 @@ import {
 } from "recharts";
 import "./styles.css";
 import { api } from "./api.js";
+
+const FIXED_EMAIL_RECIPIENT = "campusconnektt@gmail.com";
 
 /* =====================================================================
    BACKEND-DRIVEN DATA HELPERS
@@ -67,7 +69,10 @@ function formatMoneyValue(value, currency) {
 
 function requestErrorMessage(error, fallback) {
   if (error?.status === 403) return "Your account does not have permission to perform this action.";
-  if (error?.status === 503) return "CostPilot is temporarily unavailable. Please try again shortly.";
+  if (error?.status === 503) {
+    if (error.code === "resize_request_failed" && error.message) return error.message;
+    return "CostPilot is temporarily unavailable. Please try again shortly.";
+  }
   if (error?.status === 0) return "Could not connect to the CostPilot backend.";
   return error?.message || fallback;
 }
@@ -76,7 +81,7 @@ function money(n, currency) {
   return formatMoneyValue(n, currency);
 }
 
-function mapResource(resource, metrics = [], resourceCost = 0) {
+function mapResource(resource, metrics = [], resourceCost = null) {
   const cpuMetrics = metrics
     .filter((m) => m.metricName === "CPUUtilization" && m.value != null)
     .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
@@ -101,7 +106,9 @@ function mapResource(resource, metrics = [], resourceCost = 0) {
       : "—",
     env: resource.environment || "Unknown",
     cpu: cpu == null ? null : Number(cpu.toFixed(2)),
-    cost: Number(resourceCost || 0),
+    cost: resourceCost == null || !Number.isFinite(Number(resourceCost))
+      ? null
+      : Number(resourceCost),
     status: resource.status || "unknown",
     instance: resource.instanceType || resource.resourceType || "—",
     terraform: Boolean(resource.terraformManaged),
@@ -111,7 +118,7 @@ function mapResource(resource, metrics = [], resourceCost = 0) {
   };
 }
 
-function mapRecommendation(recommendation, resourceById, evidence = []) {
+function mapRecommendation(recommendation, resourceById, evidence = [], fallbackCurrency = null, executionAction = null) {
   const resource = recommendation.resourceId
     ? resourceById.get(recommendation.resourceId)
     : null;
@@ -124,6 +131,11 @@ function mapRecommendation(recommendation, resourceById, evidence = []) {
       item.metricName === "CPUUtilization" ||
       item.evidenceType === "CPU_UTILIZATION"
   );
+  const memoryEvidence = evidence.find(
+    (item) => item.evidenceType === "MEMORY_UTILIZATION" || item.metricName === "mem_used_percent"
+  );
+  const cpuMetadata = parseJson(cpuEvidence?.metadata, {});
+  const memoryMetadata = parseJson(memoryEvidence?.metadata, {});
 
   const cpu = cpuEvidence?.metricValue == null
     ? null
@@ -132,6 +144,9 @@ function mapRecommendation(recommendation, resourceById, evidence = []) {
   const savings = Number(recommendation.estimatedMonthlySavings || 0);
   const currentCost = Number(recommendation.currentMonthlyCost || 0);
   const newCost = Number(recommendation.estimatedMonthlyCost || 0);
+  const hasPriceEstimate = Boolean(
+    recommended.instanceType && recommended.pricingCurrency && savings > 0
+  );
 
   let from = current.instanceType || resource?.instance || "Current configuration";
   let to =
@@ -155,12 +170,34 @@ function mapRecommendation(recommendation, resourceById, evidence = []) {
     from,
     to,
     cpu,
+    cpuP99: Number(cpuMetadata.p99 ?? cpuEvidence?.metricValue ?? 0),
+    cpuCoverage: Number(cpuMetadata.coveragePercent ?? 0),
+    memoryP95: memoryEvidence?.metricValue == null ? null : Number(memoryEvidence.metricValue),
+    memoryP99: Number(memoryMetadata.p99 ?? 0),
+    memoryCoverage: Number(memoryMetadata.coveragePercent ?? 0),
     network: null,
-    runtime: cpuEvidence?.observationStart
+    observationWindow: cpuEvidence?.observationStart
       ? `${new Date(cpuEvidence.observationStart).toLocaleString()} → ${new Date(cpuEvidence.observationEnd).toLocaleString()}`
       : "Backend evidence available",
     currentCost,
     newCost,
+    annualSavings: Number(recommendation.estimatedAnnualSavings || 0),
+    currency: recommended.pricingCurrency || current.pricingCurrency || fallbackCurrency || "USD",
+    hasPriceEstimate,
+    pricingSource: recommended.pricingSource || "",
+    pricingBasis: recommended.pricingBasis || current.pricingBasis || "",
+    hoursPerMonth: Number(recommended.hoursPerMonth || 0),
+    currentPriceEffectiveDate: current.currentPriceEffectiveDate || "",
+    recommendedPriceEffectiveDate: recommended.recommendedPriceEffectiveDate || "",
+    currentPricingFetchedAt: current.pricingFetchedAt || "",
+    pricingFetchedAt: recommended.pricingFetchedAt || "",
+    excludedFromEstimate: Array.isArray(recommended.excludedFromEstimate)
+      ? recommended.excludedFromEstimate
+      : [],
+    projectedCpuP95: recommended.projectedCpuP95Percent ?? null,
+    projectedCpuP99: recommended.projectedCpuP99Percent ?? null,
+    projectedMemoryP95: recommended.projectedMemoryP95Percent ?? null,
+    projectedMemoryP99: recommended.projectedMemoryP99Percent ?? null,
     confidence: Math.round(Number(recommendation.confidenceScore || 0) * 100),
     env: recommendation.environment || resource?.env || "Unknown",
     terraform: Boolean(recommendation.terraformManaged),
@@ -169,7 +206,12 @@ function mapRecommendation(recommendation, resourceById, evidence = []) {
       recommendation.reasoning ||
       recommendation.description ||
       "No reasoning was returned by the backend.",
-    status: recommendation.status,
+    status: String(recommendation.status || "PENDING").toUpperCase() === "PENDING"
+      && recommendation.recommendationType === "RIGHTSIZE_EC2"
+      && (!recommended.instanceType || savings <= 0)
+      ? "NEEDS_REGENERATION"
+      : recommendation.status || "PENDING",
+    executionAction,
     recommendationType: recommendation.recommendationType,
     evidence,
     raw: recommendation,
@@ -241,10 +283,42 @@ function Toast({ message }) {
    RECOMMENDATION DRAWER (slide-over, used from Dashboard / Recommendations / Approvals)
 ===================================================================== */
 
-function RecommendationDrawer({ rec, close, onApprove, onReject, currency, accountId }) {
+function RecommendationDrawer({ rec, close, currency, accountId, onActionChanged }) {
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewResult, setReviewResult] = useState(null);
   const [reviewError, setReviewError] = useState("");
+  const [resizeAction, setResizeAction] = useState(rec?.executionAction || null);
+  const [decisionLoading, setDecisionLoading] = useState(false);
+  const [confirmImpact, setConfirmImpact] = useState(false);
+  const [decisionNote, setDecisionNote] = useState("");
+  const [decisionError, setDecisionError] = useState("");
+
+  useEffect(() => {
+    setResizeAction(rec?.executionAction || null);
+    setConfirmImpact(false);
+    setDecisionNote("");
+    setDecisionError("");
+  }, [rec?.backendId, rec?.executionAction?.updatedAt]);
+
+  useEffect(() => {
+    const actionStatus = String(resizeAction?.status || "").toUpperCase();
+    const terminal = ["REJECTED", "SUCCEEDED", "FAILED"].includes(actionStatus);
+    if (!rec?.backendId || !resizeAction || terminal) return undefined;
+
+    const pollAction = async () => {
+      try {
+        const latest = await api.getRecommendationAction(rec.backendId);
+        setResizeAction(latest);
+        onActionChanged?.(rec.backendId, latest);
+      } catch (error) {
+        if (error.status !== 404) {
+          setDecisionError(requestErrorMessage(error, "Could not refresh resize progress."));
+        }
+      }
+    };
+    const timer = setInterval(pollAction, 3000);
+    return () => clearInterval(timer);
+  }, [rec?.backendId, resizeAction?.status, resizeAction?.id, onActionChanged]);
 
   if (!rec) return null;
 
@@ -265,6 +339,43 @@ function RecommendationDrawer({ rec, close, onApprove, onReject, currency, accou
     }
   };
 
+  const approve = async () => {
+    if (!rec.backendId || !confirmImpact || decisionLoading) return;
+    setDecisionLoading(true);
+    setDecisionError("");
+    try {
+      const action = await api.approveRecommendation(rec.backendId, true, decisionNote);
+      setResizeAction(action);
+      onActionChanged?.(rec.backendId, action);
+    } catch (error) {
+      setDecisionError(requestErrorMessage(error, "Could not approve this resize."));
+    } finally {
+      setDecisionLoading(false);
+    }
+  };
+
+  const reject = async () => {
+    if (!rec.backendId || decisionLoading) return;
+    setDecisionLoading(true);
+    setDecisionError("");
+    try {
+      const action = await api.rejectRecommendation(rec.backendId, decisionNote);
+      setResizeAction(action);
+      onActionChanged?.(rec.backendId, action);
+    } catch (error) {
+      setDecisionError(requestErrorMessage(error, "Could not reject this recommendation."));
+    } finally {
+      setDecisionLoading(false);
+    }
+  };
+
+  const normalizedStatus = String(rec.status || "PENDING").toUpperCase();
+  const canDecide = normalizedStatus === "PENDING"
+    && rec.recommendationType === "RIGHTSIZE_EC2"
+    && rec.hasPriceEstimate;
+  const actionStatus = String(resizeAction?.status || "").toUpperCase();
+  const actionStatusLabel = actionStatus.replaceAll("_", " ");
+
   return (
     <div className="drawer-backdrop" onClick={close}>
       <aside className="drawer" onClick={(e) => e.stopPropagation()}>
@@ -278,11 +389,24 @@ function RecommendationDrawer({ rec, close, onApprove, onReject, currency, accou
           <div><b>{rec.name}</b><span>{rec.resource} · {rec.from} → {rec.to}</span></div>
         </div>
 
+        <div className="drawer-status">
+          <span>Recommendation status</span>
+          <b>{String(rec.status || "PENDING").replaceAll("_", " ")}</b>
+        </div>
+
         <h3 className="drawer-subhead">Evidence</h3>
         {rec.cpu !== null && (
           <div className="evidence">
-            <div><span>CPU utilization</span><b>{rec.cpu}%</b></div>
+            <div><span>CPU p95 / p99</span><b>{rec.cpu}% / {rec.cpuP99}%</b></div>
             <div className="bar"><span style={{ width: `${Math.min(rec.cpu * 2, 100)}%` }} /></div>
+            <small>{rec.cpuCoverage.toFixed(1)}% coverage over the observation window</small>
+          </div>
+        )}
+        {rec.memoryP95 !== null && (
+          <div className="evidence">
+            <div><span>Memory p95 / p99</span><b>{rec.memoryP95}% / {rec.memoryP99}%</b></div>
+            <div className="bar"><span style={{ width: `${Math.min(rec.memoryP95 * 2, 100)}%` }} /></div>
+            <small>{rec.memoryCoverage.toFixed(1)}% coverage over the observation window</small>
           </div>
         )}
         {rec.network !== null && (
@@ -292,16 +416,31 @@ function RecommendationDrawer({ rec, close, onApprove, onReject, currency, accou
           </div>
         )}
         <div className="evidence">
-          <div><span>Runtime / status</span><b>{rec.runtime}</b></div>
+          <div><span>Observation window</span><b>{rec.observationWindow}</b></div>
         </div>
 
         <div className="drawer-cost">
-          <div><span>Current</span><b>{money(rec.currentCost, currency)}/mo</b></div>
-          <div><span>After optimization</span><b>{money(rec.newCost, currency)}/mo</b></div>
-          <div className="save"><span>Potential savings</span><b>{money(rec.savings, currency)}/mo</b></div>
+          <div><span>Current {rec.from}</span><b>{rec.hasPriceEstimate ? `${money(rec.currentCost, rec.currency)}/mo` : "Estimate unavailable"}</b></div>
+          <div><span>Target {rec.to}</span><b>{rec.hasPriceEstimate ? `${money(rec.newCost, rec.currency)}/mo` : "Estimate unavailable"}</b></div>
+          <div className="save"><span>Estimated savings</span><b>{rec.hasPriceEstimate ? `${money(rec.savings, rec.currency)}/mo` : "Unavailable"}</b></div>
+          {rec.hasPriceEstimate && <div><span>Annualized savings</span><b>{money(rec.annualSavings, rec.currency)}/yr</b></div>}
         </div>
 
-        <h3 className="drawer-subhead">Agent reasoning</h3>
+        {rec.hasPriceEstimate && (
+          <div className="pricing-assumptions">
+            <h3 className="drawer-subhead">Pricing assumptions</h3>
+            <p>{rec.pricingSource} · {rec.pricingBasis} · {rec.hoursPerMonth} hours per month. Current price effective {rec.currentPriceEffectiveDate || "date unavailable"}; target price effective {rec.recommendedPriceEffectiveDate || "date unavailable"}. Current quote fetched {rec.currentPricingFetchedAt ? new Date(rec.currentPricingFetchedAt).toLocaleString() : "time unavailable"}; target quote fetched {rec.pricingFetchedAt ? new Date(rec.pricingFetchedAt).toLocaleString() : "time unavailable"}.</p>
+            <p>These are public list-price estimates. Your AWS bill can differ because of commitments, credits, tax, storage, and data transfer.</p>
+            {rec.excludedFromEstimate.length > 0 && (
+              <details>
+                <summary>What this estimate excludes</summary>
+                <ul>{rec.excludedFromEstimate.map((item) => <li key={item}>{item}</li>)}</ul>
+              </details>
+            )}
+          </div>
+        )}
+
+        <h3 className="drawer-subhead">Why this was recommended</h3>
         <p className="drawer-copy">"{rec.reasoning}"</p>
 
         <div className="drawer-facts">
@@ -345,9 +484,62 @@ function RecommendationDrawer({ rec, close, onApprove, onReject, currency, accou
           )}
         </section>
 
+        <section className="resize-workflow" aria-live="polite">
+          <h3 className="drawer-subhead">Approval and resize</h3>
+          {resizeAction && (
+            <div className={`resize-progress ${actionStatus.toLowerCase()}`}>
+              <div className="resize-progress-head">
+                <b>{actionStatusLabel}</b>
+                {resizeAction.updatedAt && <small>{new Date(resizeAction.updatedAt).toLocaleString()}</small>}
+              </div>
+              <p>{resizeAction.message || "CostPilot recorded this decision."}</p>
+              <small>Decision by {resizeAction.decidedBy || "admin"}{resizeAction.regionCode ? ` · ${resizeAction.regionCode}` : ""}</small>
+            </div>
+          )}
+          {canDecide && !resizeAction && (
+            <>
+              <div className="resize-impact-note">
+                <b>This will stop and restart the instance.</b>
+                <span>Expect downtime. If it uses an automatically assigned public IPv4 address, that address may change. CostPilot rechecks the instance and metrics before making AWS changes.</span>
+              </div>
+              <label className="resize-confirm">
+                <input
+                  type="checkbox"
+                  checked={confirmImpact}
+                  onChange={(event) => setConfirmImpact(event.target.checked)}
+                  disabled={decisionLoading}
+                />
+                <span>I verified this is a non-production instance and accept the downtime and possible public IP change.</span>
+              </label>
+              <label className="resize-note-label" htmlFor="resize-decision-note">Decision note (optional)</label>
+              <textarea
+                id="resize-decision-note"
+                className="resize-decision-note"
+                value={decisionNote}
+                onChange={(event) => setDecisionNote(event.target.value)}
+                maxLength={1000}
+                rows={2}
+                disabled={decisionLoading}
+              />
+              <div className="resize-decision-buttons">
+                <button className="primary-btn" type="button" onClick={approve} disabled={!confirmImpact || decisionLoading}>
+                  {decisionLoading ? "Submitting…" : "Approve & resize"}
+                </button>
+                <button className="secondary-btn" type="button" onClick={reject} disabled={decisionLoading}>
+                  Reject
+                </button>
+              </div>
+            </>
+          )}
+          {!canDecide && !resizeAction && normalizedStatus === "NEEDS_REGENERATION" && (
+            <p className="resize-muted">Refresh metrics and generate a complete recommendation before deciding.</p>
+          )}
+          {decisionError && <p className="resize-error" role="alert">{decisionError}</p>}
+        </section>
+
         <div className="drawer-actions">
-          <button className="secondary-btn" onClick={() => onReject(rec)}>Dismiss</button>
-          <button className="primary-btn" onClick={() => onApprove(rec)}><Check size={16} /> Send to Terraform</button>
+          <p>A saved recommendation only changes AWS after an admin explicitly approves it above.</p>
+          <button className="secondary-btn" onClick={close}>Close</button>
         </div>
       </aside>
     </div>
@@ -359,6 +551,7 @@ function RecommendationDrawer({ rec, close, onApprove, onReject, currency, accou
 ===================================================================== */
 
 function Dashboard({
+  accountId,
   recs,
   tfItems,
   audit,
@@ -375,7 +568,9 @@ function Dashboard({
   costTrendLoading,
 }) {
   const total = Number(dashboard.resourceCount || 0);
-  const potentialSavings = Number(dashboard.potentialSavings || recs.reduce((a, r) => a + r.savings, 0));
+  const pricedRecommendations = recs.filter((recommendation) => recommendation.hasPriceEstimate);
+  const potentialSavings = pricedRecommendations.reduce((sum, recommendation) => sum + recommendation.savings, 0);
+  const savingsCurrency = pricedRecommendations[0]?.currency || "USD";
   const realizedSavings = Number(dashboard.realizedSavings || 0);
   const normalizedCostTrend = normalizeTrend(costTrend);
   const currentCost = Math.max(
@@ -421,8 +616,8 @@ const forecastedMonthEnd = Math.max(
         <KPI
           icon={TrendingDown}
           label="Potential savings"
-          value={money(potentialSavings, currency)}
-          note="from active recommendations"
+          value={money(potentialSavings, savingsCurrency)}
+          note="public list-price estimates"
         />
         <KPI
           icon={Zap}
@@ -437,6 +632,8 @@ const forecastedMonthEnd = Math.max(
           note={`${idle} idle · ${underutilized} recommendations`}
         />
       </div>
+
+      <AccountEmailPanel accountId={accountId} />
 
       <div className="grid-2 main-chart-row">
         <Panel title="Cost trend">
@@ -477,7 +674,7 @@ const forecastedMonthEnd = Math.max(
             {recs.slice(0, 3).map((r) => (
               <button className="rec-mini" key={r.id} onClick={() => openRec(r)}>
                 <div><Badge risk={r.risk} /><b>{r.name}</b></div>
-                <strong>{money(r.savings, currency)}<small>/mo</small></strong>
+                <strong>{r.hasPriceEstimate ? money(r.savings, r.currency) : "No estimate"}<small>{r.hasPriceEstimate ? "/mo" : ""}</small></strong>
               </button>
             ))}
             {recs.length === 0 && (
@@ -524,6 +721,94 @@ const forecastedMonthEnd = Math.max(
   );
 }
 
+function AccountEmailPanel({ accountId }) {
+  const [sections, setSections] = useState(["SPEND", "RESOURCES", "RECOMMENDATIONS"]);
+  const [instructions, setInstructions] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [sent, setSent] = useState(null);
+
+  useEffect(() => {
+    setSent(null);
+    setError("");
+  }, [accountId]);
+
+  const toggleSection = (section) => {
+    setSections((current) => current.includes(section)
+      ? current.filter((value) => value !== section)
+      : [...current, section]);
+  };
+
+  const send = async (event) => {
+    event.preventDefault();
+    if (!accountId || sections.length === 0 || sending) return;
+    setSending(true);
+    setError("");
+    setSent(null);
+    try {
+      const result = await api.sendAccountEmail(accountId, sections, instructions.trim());
+      setSent(result);
+    } catch (sendError) {
+      setError(sendError.status === 502 || sendError.status === 503
+        ? sendError.message || "Resend could not send the email. Check its API key and verified sender address."
+        : requestErrorMessage(sendError, "Could not send the account email."));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <Panel title="Email account update" action={<span className="email-provider"><Mail size={13} /> RESEND</span>}>
+      <p className="email-intro">
+        Send a current CostPilot snapshot through Resend. With its built-in test sender, the recipient must be the email address on your Resend account. Sending to others requires a verified domain.
+      </p>
+      <form className="account-email-form" onSubmit={send}>
+        <div className="email-fixed-recipient">
+          <span>Fixed recipient</span>
+          <strong>{FIXED_EMAIL_RECIPIENT}</strong>
+          <small>This address is locked.</small>
+        </div>
+        <fieldset className="email-sections">
+          <legend>Include in this email</legend>
+          {[
+            ["SPEND", "Current month spend"],
+            ["RESOURCES", "Resource inventory"],
+            ["RECOMMENDATIONS", "Recommendations and estimated savings"],
+          ].map(([value, label]) => (
+            <label key={value}>
+              <input
+                type="checkbox"
+                checked={sections.includes(value)}
+                onChange={() => toggleSection(value)}
+                disabled={sending}
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </fieldset>
+        <label className="email-recipient-label" htmlFor="account-email-instructions">Note to include <span>(optional)</span></label>
+        <textarea
+          id="account-email-instructions"
+          value={instructions}
+          onChange={(event) => setInstructions(event.target.value)}
+          placeholder="Add a note such as: Please review the pending EC2 savings opportunities."
+          maxLength={500}
+          rows={2}
+          disabled={sending}
+        />
+        <div className="email-form-footer">
+          <small>Uses the latest data stored in CostPilot. Sync AWS first for a fresh account snapshot.</small>
+          <button className="primary-btn" type="submit" disabled={!accountId || sections.length === 0 || sending}>
+            <Send size={14} /> {sending ? "Sending…" : "Send email now"}
+          </button>
+        </div>
+        {error && <p className="account-email-error" role="alert">{error}</p>}
+        {sent && <p className="account-email-success" role="status">Email sent to {sent.recipientEmail} through Resend.</p>}
+      </form>
+    </Panel>
+  );
+}
+
 function HealthRow({ label, value, pct }) {
   return (
     <div className="health-row">
@@ -539,13 +824,13 @@ function Recommendations({ recs, openRec, currency }) {
       <PageHeader
         eyebrow="FINOPS / AGENT"
         title="Savings opportunities"
-        subtitle="Every recommendation includes the evidence and reasoning behind it — nothing is a black box."
+        subtitle="Recommendations use recent CPU and memory evidence, compatible same-family targets, and public price assumptions."
       />
       <div className="opportunity-summary">
         <div>
           <small>Potential savings</small>
           <strong>
-            {money(recs.reduce((a, r) => a + r.savings, 0), currency)}
+            {money(recs.reduce((a, r) => a + r.savings, 0), recs[0]?.currency || currency)}
             <span>/ month</span>
           </strong>
         </div>
@@ -560,7 +845,7 @@ function Recommendations({ recs, openRec, currency }) {
           <button className="rec-card" key={r.id} onClick={() => openRec(r)}>
             <div className="rec-top">
               <Badge risk={r.risk} />
-              <strong>{money(r.savings, currency)}<small>/mo</small></strong>
+              <strong>{r.hasPriceEstimate ? money(r.savings, r.currency) : "No estimate"}<small>{r.hasPriceEstimate ? "/mo" : ""}</small></strong>
             </div>
             <h3>{r.type} {r.type === "EBS" ? "unattached" : "optimization"}</h3>
             <p>{r.name} · {r.resource}</p>
@@ -568,18 +853,20 @@ function Recommendations({ recs, openRec, currency }) {
               <span>{r.from}</span><ChevronRight size={14} /><b>{r.to}</b>
             </div>
             <div className="rec-evidence">
-              {r.cpu !== null && <span>CPU {r.cpu}%</span>}
+              {r.cpu !== null && <span>CPU p95 {r.cpu}%</span>}
+              {r.memoryP95 !== null && <span>Memory p95 {r.memoryP95}%</span>}
+              <span>Coverage {Math.min(r.cpuCoverage, r.memoryCoverage).toFixed(1)}%</span>
               <span>Confidence {r.confidence}%</span>
             </div>
             <div className="rec-bottom">
-              <span>Agent reasoning available</span><ChevronRight size={15} />
+              <span>{String(r.status || "PENDING").replaceAll("_", " ")} · Evidence and assumptions</span><ChevronRight size={15} />
             </div>
           </button>
         ))}
         {recs.length === 0 && (
           <div className="empty-state">
             <Check size={22} />
-            No active recommendations. Run resource sync, metric sync, and recommendation generation from the backend.
+            No priced recommendations yet. Sync AWS data and ensure CPU plus CloudWatch Agent memory metrics are recent and at least 90% complete across the configured observation window. Missing, stale, or incomplete metrics are skipped.
           </div>
         )}
       </div>
@@ -603,7 +890,7 @@ function Resources({ resources, navigate, openResource, onSync, syncing, currenc
       <PageHeader
         eyebrow="INFRASTRUCTURE"
         title="Resources"
-        subtitle="A unified inventory of your AWS estate and optimization state."
+        subtitle="A unified inventory of your AWS estate. Current Cost Explorer sync is account-level, so it does not assign cost to individual instances."
         action={
           <button className="secondary-btn" onClick={onSync} disabled={syncing}>
             <RefreshCw size={16} /> {syncing ? "Syncing…" : "Sync AWS"}
@@ -629,7 +916,7 @@ function Resources({ resources, navigate, openResource, onSync, syncing, currenc
         <div className="table-wrap">
           <table>
             <thead>
-              <tr><th>Resource</th><th>Type</th><th>Region</th><th>Environment</th><th>Utilization</th><th>Cost</th><th>Status</th></tr>
+              <tr><th>Resource</th><th>Type</th><th>Region</th><th>Environment</th><th>Utilization</th><th>Linked cost</th><th>Status</th></tr>
             </thead>
             <tbody>
               {filtered.map((r) => (
@@ -643,7 +930,7 @@ function Resources({ resources, navigate, openResource, onSync, syncing, currenc
                   <td>{r.region}</td>
                   <td><span className={`env ${String(r.env).toLowerCase()}`}>{r.env}</span></td>
                   <td>{r.cpu !== null ? `${r.cpu}% CPU` : "—"}</td>
-                  <td>{money(r.cost, currency)}</td>
+                  <td>{r.cost == null ? "Not allocated" : money(r.cost, currency)}</td>
                   <td><span className={`status ${String(r.status).toLowerCase()}`}>{r.status}</span></td>
                 </tr>
               ))}
@@ -667,7 +954,217 @@ function TypeIcon({ type }) {
   return <I size={14} className="inline-icon" />;
 }
 
-function ResourceDetail({ resource, metrics, navigate, onGenerate, currency }) {
+const activeResizeStatuses = new Set(["QUEUED", "PREFLIGHT", "STOPPING", "MODIFYING", "STARTING"]);
+
+function ManualResizePanel({ resource, onResizeCompleted }) {
+  const [options, setOptions] = useState(null);
+  const [action, setAction] = useState(null);
+  const [selectedType, setSelectedType] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const completionNotified = useRef(null);
+  const pollInFlight = useRef(false);
+  const optionsRefreshForAction = useRef(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    setOptions(null);
+    setAction(null);
+    setSelectedType("");
+    setConfirmed(false);
+
+    const initialize = async () => {
+      let latest = null;
+      try {
+        latest = await api.getLatestManualResizeAction(resource.id);
+        if (cancelled) return;
+        if (latest) {
+          setAction(latest);
+          if (!activeResizeStatuses.has(String(latest.status || "").toUpperCase())) {
+            completionNotified.current = latest.id;
+          }
+        }
+      } catch (loadError) {
+        if (cancelled) return;
+        setError(requestErrorMessage(loadError, "Could not load the latest resize status."));
+      }
+
+      if (activeResizeStatuses.has(String(latest?.status || "").toUpperCase())) {
+        setLoading(false);
+        return;
+      }
+      try {
+        const compatible = await api.getManualResizeOptions(resource.id);
+        if (!cancelled) {
+          setOptions(compatible);
+          if (latest?.id) optionsRefreshForAction.current = latest.id;
+        }
+      } catch (optionError) {
+        if (!cancelled) setError(requestErrorMessage(optionError, "Could not load compatible sizes."));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void initialize();
+
+    return () => { cancelled = true; };
+  }, [resource.id]);
+
+  useEffect(() => {
+    const actionId = action?.id;
+    if (!actionId || !activeResizeStatuses.has(String(action.status || "").toUpperCase())) return undefined;
+    const timer = window.setInterval(async () => {
+      if (pollInFlight.current) return;
+      pollInFlight.current = true;
+      try {
+        const latest = await api.getResizeAction(actionId);
+        setAction(latest);
+      } catch (pollError) {
+        setError(requestErrorMessage(pollError, "Resize progress could not be refreshed."));
+      } finally {
+        pollInFlight.current = false;
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [action?.id, action?.status]);
+
+  useEffect(() => {
+    const actionId = action?.id;
+    const status = String(action?.status || "").toUpperCase();
+    if (!actionId || activeResizeStatuses.has(status)
+        || optionsRefreshForAction.current === actionId) return undefined;
+    optionsRefreshForAction.current = actionId;
+    let cancelled = false;
+    api.getManualResizeOptions(resource.id)
+      .then((compatible) => {
+        if (!cancelled) {
+          setOptions(compatible);
+          setError("");
+        }
+      })
+      .catch((optionError) => {
+        if (!cancelled) setError(requestErrorMessage(optionError, "Could not refresh compatible sizes."));
+      });
+    return () => { cancelled = true; };
+  }, [action?.id, action?.status, resource.id]);
+
+  useEffect(() => {
+    if (String(action?.status || "").toUpperCase() !== "SUCCEEDED"
+        || completionNotified.current === action.id) return;
+    completionNotified.current = action.id;
+    setOptions((current) => current
+      ? { ...current, currentInstanceType: action.targetInstanceType }
+      : current);
+    setSelectedType("");
+    setConfirmed(false);
+    onResizeCompleted(action.targetInstanceType);
+  }, [action?.id, action?.status, action?.targetInstanceType, onResizeCompleted]);
+
+  const queueResize = async () => {
+    if (!selectedType || !confirmed || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      const queued = await api.queueManualResize(resource.id, selectedType, true);
+      setAction(queued);
+    } catch (queueError) {
+      setError(requestErrorMessage(queueError, "The resize request could not be queued."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const actionStatus = String(action?.status || "").toUpperCase();
+  const inProgress = activeResizeStatuses.has(actionStatus);
+  const selectedOption = options?.options?.find((option) => option.instanceType === selectedType);
+  const sizeDirection = (option) => {
+    const smaller = option.vcpus <= options.currentVcpus
+      && option.memoryGiB <= options.currentMemoryGiB
+      && (option.vcpus < options.currentVcpus || option.memoryGiB < options.currentMemoryGiB);
+    const larger = option.vcpus >= options.currentVcpus
+      && option.memoryGiB >= options.currentMemoryGiB
+      && (option.vcpus > options.currentVcpus || option.memoryGiB > options.currentMemoryGiB);
+    return smaller ? "Smaller" : larger ? "Larger" : "Different balance";
+  };
+
+  return (
+    <Panel title="Manual EC2 sizing" action={<span className="resize-current">Current: {options?.currentInstanceType || resource.instance}</span>}>
+      <p className="manual-resize-intro">
+        Choose another size in the <b>{String(options?.currentInstanceType || resource.instance).split(".")[0]} family</b>.
+        Both smaller and larger sizes are available when AWS confirms compatibility.
+      </p>
+
+      {action && (
+        <div className={`resize-progress ${actionStatus.toLowerCase()}`} aria-live="polite">
+          <div className="resize-progress-head">
+            <b>{actionStatus.replaceAll("_", " ")}</b>
+            <small>{action.currentInstanceType} → {action.targetInstanceType}</small>
+          </div>
+          <p>{action.message || "Resize request is being processed."}</p>
+          {inProgress && <small>CostPilot is checking the instance, then it will stop, resize, and restart it.</small>}
+        </div>
+      )}
+
+      {loading && <p className="resize-muted">Checking AWS for compatible sizes…</p>}
+      {!loading && options && !options.options?.length && (
+        <p className="resize-muted">AWS did not return another compatible size for this instance family in {options.regionCode}.</p>
+      )}
+      {!loading && options?.options?.length > 0 && (
+        <div className="manual-resize-form">
+          <label className="resize-note-label" htmlFor="manual-resize-target">Target size</label>
+          <select
+            id="manual-resize-target"
+            className="manual-resize-select"
+            value={selectedType}
+            onChange={(event) => { setSelectedType(event.target.value); setConfirmed(false); }}
+            disabled={inProgress || saving}
+          >
+            <option value="">Choose a compatible size</option>
+            {options.options.map((option) => (
+              <option key={option.instanceType} value={option.instanceType}>
+                  {sizeDirection(option)} · {option.instanceType} · {option.vcpus} vCPU · {Number(option.memoryGiB).toFixed(1)} GiB RAM
+              </option>
+            ))}
+          </select>
+
+          {selectedOption && (
+            <div className="manual-resize-preview">
+              <b>{options.currentInstanceType} → {selectedOption.instanceType}</b>
+              <span>Current: {options.currentVcpus} vCPU · {Number(options.currentMemoryGiB).toFixed(1)} GiB RAM</span>
+              <span>Target: {selectedOption.vcpus} vCPU · {Number(selectedOption.memoryGiB).toFixed(1)} GiB RAM</span>
+              <small>Manual size changes do not include a live price quote. Your AWS bill may increase or decrease; check regional pricing and any discounts.</small>
+            </div>
+          )}
+
+          <label className="resize-confirm">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              disabled={!selectedType || inProgress || saving}
+              onChange={(event) => setConfirmed(event.target.checked)}
+            />
+            <span>I understand this stops the instance temporarily, may interrupt service or change its public IP, and can change its cost.</span>
+          </label>
+          <button
+            className="primary-btn"
+            onClick={queueResize}
+            disabled={!selectedType || !confirmed || inProgress || saving}
+          >
+            {saving ? "Queueing resize…" : selectedType ? `Queue resize to ${selectedType}` : "Choose a target size"}
+          </button>
+        </div>
+      )}
+      {error && <p className="resize-error" role="alert">{error}</p>}
+      <p className="resize-muted">Manual changes still require the CostPilotResize=true tag and are blocked for production, Spot, Auto Scaling, and Terraform-managed instances.</p>
+    </Panel>
+  );
+}
+
+function ResourceDetail({ resource, metrics, navigate, onGenerate, currency, onResizeCompleted }) {
   if (!resource) return null;
 
   const cpuMetrics = metrics
@@ -705,9 +1202,11 @@ function ResourceDetail({ resource, metrics, navigate, onGenerate, currency }) {
           <small>Not synced yet</small>
         </div>
         <div className="metric card">
-          <span>Monthly cost</span>
-          <strong>{money(resource.cost, currency)}</strong>
-          <small>cost records linked to resource</small>
+          <span>Resource cost</span>
+          <strong>{resource.cost == null ? "Not allocated" : money(resource.cost, currency)}</strong>
+          <small>{resource.cost == null
+            ? "Cost Explorer data is available at account/service level, not for this instance."
+            : "From cost records linked to this resource."}</small>
         </div>
         <div className="metric card">
           <span>Environment</span>
@@ -755,6 +1254,11 @@ function ResourceDetail({ resource, metrics, navigate, onGenerate, currency }) {
           </button>
         </section>
       </div>
+      {resource.type === "EC2" && (
+        <div className="manual-resize-section">
+          <ManualResizePanel resource={resource} onResizeCompleted={onResizeCompleted} />
+        </div>
+      )}
     </>
   );
 }
@@ -864,36 +1368,41 @@ function AgentActivity({ accountId }) {
   );
 }
 
-function Approvals({ recs, openRec, currency }) {
+function Approvals({ recs, openRec }) {
+  const pendingRecommendations = recs.filter((recommendation) =>
+    recommendation.status === "PENDING"
+      && recommendation.recommendationType === "RIGHTSIZE_EC2"
+      && recommendation.hasPriceEstimate
+  );
   return (
     <>
       <PageHeader
         eyebrow="GOVERNANCE"
         title="Approvals"
-        subtitle={`${recs.length} action${recs.length !== 1 ? "s" : ""} awaiting your decision.`}
+        subtitle={`${pendingRecommendations.length} action${pendingRecommendations.length !== 1 ? "s" : ""} awaiting your decision.`}
       />
       <div className="approval-banner">
         <ShieldCheck size={20} />
         <div>
-          <b>Production changes require approval</b>
-          <span>Recommendations are loaded from the Spring Boot backend. Approval persistence will be connected when the backend approval workflow is implemented.</span>
+          <b>Guarded development changes require approval</b>
+          <span>Review the evidence, downtime, and savings estimate before approving an eligible non-production instance.</span>
         </div>
       </div>
-      {recs.length === 0 && (
+      {pendingRecommendations.length === 0 && (
         <div className="empty-state"><Check size={22} />Nothing waiting on you right now.</div>
       )}
       <div className="approval-grid">
-        {recs.map((r) => (
+        {pendingRecommendations.map((r) => (
           <div className="approval-card card" key={r.id}>
             <div className="rec-top">
               <Badge risk={r.risk} />
-              <strong>{money(r.savings, currency)}<small>/mo</small></strong>
+              <strong>{r.hasPriceEstimate ? money(r.savings, r.currency) : "No estimate"}<small>{r.hasPriceEstimate ? "/mo" : ""}</small></strong>
             </div>
             <h3>{r.type} · {r.name}</h3>
             <p>{r.from} → {r.to}</p>
             <div className="approval-meta">
               <span>Requested by <b>{r.generatedBy || "Backend"}</b></span>
-              <span>{r.status}</span>
+              <span>{r.env}</span>
             </div>
             <button className="primary-btn full" onClick={() => openRec(r)}>Review recommendation</button>
           </div>
@@ -957,27 +1466,125 @@ function Forecast({ dashboard, currency, costForecast, forecastLoading }) {
   );
 }
 
-function AuditLog({ rows }) {
+function AuditLog({ rows, loading, error, onRefresh }) {
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState("ALL");
+  const [resultFilter, setResultFilter] = useState("ALL");
+  const isResizeAction = (action) => action.startsWith("EC2_RESIZE_")
+    || action.startsWith("EC2_MANUAL_RESIZE_")
+    || action === "MANUAL_RESIZE_QUEUED";
+  const categoryFor = (action) => isResizeAction(action)
+    ? "RESIZE"
+    : action.startsWith("RECOMMENDATION_")
+      ? "RECOMMENDATIONS"
+      : action.startsWith("AWS_")
+        ? "AWS_SYNC"
+        : "OTHER";
+  const labelFor = (action) => {
+    if (action.startsWith("EC2_RESIZE_")) {
+      return `Resize · ${action.slice("EC2_RESIZE_".length).toLowerCase().replaceAll("_", " ")}`;
+    }
+    if (action.startsWith("EC2_MANUAL_RESIZE_")) {
+      return `Manual resize · ${action.slice("EC2_MANUAL_RESIZE_".length).toLowerCase().replaceAll("_", " ")}`;
+    }
+    if (action === "MANUAL_RESIZE_QUEUED") return "Manual resize · queued";
+    return action.toLowerCase().replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
+  };
+  const visibleRows = rows.filter((row) => {
+    const matchesCategory = category === "ALL" || categoryFor(row.action) === category;
+    const matchesResult = resultFilter === "ALL" || row.result === resultFilter;
+    const text = [row.actor, row.action, row.summary, row.resourceId, row.resourceName,
+      row.regionCode, row.accountName].filter(Boolean).join(" ").toLowerCase();
+    return matchesCategory && matchesResult && text.includes(query.trim().toLowerCase());
+  });
+  const failedCount = rows.filter((row) => ["FAILURE", "PARTIAL"].includes(row.result)).length;
+  const resizeCount = rows.filter((row) => isResizeAction(row.action)).length;
+  const resultClass = (result) => String(result || "").toLowerCase().replaceAll("_", "-");
+
   return (
     <>
-      <PageHeader eyebrow="GOVERNANCE" title="Audit log" subtitle="Every action the agent or a human took, in order." />
-      <Panel title="Recent events">
+      <PageHeader
+        eyebrow="GOVERNANCE"
+        title="Audit log"
+        subtitle="Account-scoped history of AWS syncs, recommendations, decisions, and resize progress."
+      />
+      <div className="audit-summary">
+        <div><span>Events loaded</span><b>{rows.length}</b><small>Most recent account activity</small></div>
+        <div><span>Resize steps</span><b>{resizeCount}</b><small>Recommendation and manual resize events</small></div>
+        <div><span>Needs attention</span><b>{failedCount}</b><small>Failed or partially completed actions</small></div>
+      </div>
+      <Panel title={`Recent events · ${visibleRows.length}`}>
+        <div className="audit-toolbar">
+          <label className="search-box audit-search">
+            <Search size={15} />
+            <input
+              aria-label="Search audit events"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search activity…"
+            />
+          </label>
+          <label className="select">
+            <select aria-label="Filter audit events by category" value={category} onChange={(event) => setCategory(event.target.value)}>
+              <option value="ALL">All activity</option>
+              <option value="AWS_SYNC">AWS sync</option>
+              <option value="RECOMMENDATIONS">Recommendations</option>
+              <option value="RESIZE">Resize jobs</option>
+            </select>
+            <ChevronDown size={14} />
+          </label>
+          <label className="select">
+            <select aria-label="Filter audit events by result" value={resultFilter} onChange={(event) => setResultFilter(event.target.value)}>
+              <option value="ALL">All results</option>
+              <option value="SUCCESS">Success</option>
+              <option value="PARTIAL">Partial</option>
+              <option value="FAILURE">Failed</option>
+              <option value="REJECTED">Rejected</option>
+              <option value="IN_PROGRESS">In progress</option>
+            </select>
+            <ChevronDown size={14} />
+          </label>
+          <button className="secondary-btn" type="button" onClick={onRefresh} disabled={loading}>
+            <RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}
+          </button>
+        </div>
+        {error && <div className="audit-error" role="alert">{error}</div>}
+        {loading && rows.length === 0 ? (
+          <div className="empty-inline">Loading audit history…</div>
+        ) : visibleRows.length === 0 ? (
+          <div className="audit-empty">
+            <ShieldCheck size={22} />
+            <b>{rows.length ? "No events match these filters" : "No activity recorded yet"}</b>
+            <span>{rows.length
+              ? "Try another search or filter."
+              : "AWS syncs, generated recommendations, approval decisions, and resize progress will appear here."}</span>
+          </div>
+        ) : (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Resource</th><th>Result</th></tr></thead>
+            <thead><tr><th>Time</th><th>Actor</th><th>Activity</th><th>Resource</th><th>Region</th><th>Result</th></tr></thead>
             <tbody>
-              {rows.map((r, i) => (
-                <tr key={i}>
-                  <td className="mono">{r.time}</td>
-                  <td><b>{r.actor}</b></td>
-                  <td>{r.action}</td>
-                  <td className="mono">{r.resource}</td>
-                  <td><span className={`status ${r.result}`}>{r.result}</span></td>
+              {visibleRows.map((row) => (
+                <tr key={row.id}>
+                  <td className="mono audit-time">{new Date(row.occurredAt).toLocaleString()}</td>
+                  <td><b>{row.actor}</b><small>{row.accountName || "Selected account"}</small></td>
+                  <td className="audit-activity">
+                    <b>{labelFor(row.action)}</b>
+                    <span>{row.summary}</span>
+                    {row.recommendationId && <small>Recommendation {row.recommendationId.slice(0, 8)}</small>}
+                  </td>
+                  <td className="mono">{row.resourceName || row.resourceId || "Account activity"}
+                    {row.resourceName && row.resourceId && row.resourceName !== row.resourceId
+                      ? <small>{row.resourceId}</small> : null}
+                  </td>
+                  <td>{row.regionCode || "—"}</td>
+                  <td><span className={`status ${resultClass(row.result)}`}>{row.result.replaceAll("_", " ")}</span></td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        )}
       </Panel>
     </>
   );
@@ -1044,6 +1651,7 @@ function Topbar({
   setAccount,
   accountOptions,
   accountLabel,
+  onAddAccount,
   region,
   setRegion,
   regions,
@@ -1078,6 +1686,15 @@ function Topbar({
         setValue={setAccount}
         options={accountOptions.length ? accountOptions : [{ value: "", label: accountLabel }]}
       />
+      <button
+        className="icon-btn account-add-btn"
+        type="button"
+        onClick={onAddAccount}
+        aria-label="Add AWS account"
+        title="Add AWS account"
+      >
+        <Plus size={17} />
+      </button>
       <div className="region-tools">
         <Select
           value={region}
@@ -1180,6 +1797,126 @@ function Topbar({
         )}
       </div>
     </header>
+  );
+}
+
+function AccountOnboarding({ onAddAccount }) {
+  return (
+    <section className="account-onboarding card">
+      <div className="auth-brand-mark"><Database size={22} /></div>
+      <p className="auth-eyebrow">GETTING STARTED</p>
+      <h1>Connect an AWS account</h1>
+      <p className="auth-subtitle">
+        Add the AWS account ID and the read-only IAM role CostPilot should assume.
+        CostPilot does not ask you to enter AWS access keys here.
+      </p>
+      <ol>
+        <li>Create a role in AWS with the CostPilot deployment identity in its trust policy.</li>
+        <li>Grant the role the read permissions listed in the deployment guide.</li>
+        <li>Add the account, discover regions, enable at least one region, then run Sync AWS. A configured default region is enabled automatically when available.</li>
+      </ol>
+      <button className="primary-btn" type="button" onClick={onAddAccount}>
+        <Plus size={16} /> Add AWS account
+      </button>
+    </section>
+  );
+}
+
+function AddAwsAccountDialog({ onClose, onCreate }) {
+  const [name, setName] = useState("");
+  const [awsAccountId, setAwsAccountId] = useState("");
+  const [roleArn, setRoleArn] = useState("");
+  const [defaultRegion, setDefaultRegion] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key === "Escape" && !saving) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, saving]);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (saving) return;
+
+    const normalizedId = awsAccountId.trim();
+    const normalizedRoleArn = roleArn.trim();
+    const normalizedName = name.trim();
+    if (!/^\d{12}$/.test(normalizedId)) {
+      setError("Enter the 12-digit AWS account ID.");
+      return;
+    }
+    if (!normalizedName) {
+      setError("Enter a name for this account.");
+      return;
+    }
+    const roleMatch = normalizedRoleArn.match(/^arn:[a-z0-9-]+:iam::(\d{12}):role\/.+$/);
+    if (!roleMatch) {
+      setError("Enter a valid IAM role ARN, including its role name.");
+      return;
+    }
+    if (roleMatch[1] !== normalizedId) {
+      setError("The AWS account ID in the role ARN must match the account ID above.");
+      return;
+    }
+
+    setSaving(true);
+    setError("");
+    try {
+      await onCreate({
+        accountId: normalizedId,
+        name: normalizedName,
+        roleArn: normalizedRoleArn,
+        defaultRegion: defaultRegion.trim() || null,
+      });
+    } catch (requestError) {
+      setError(requestErrorMessage(requestError, "Could not add this AWS account."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="account-modal-overlay" onMouseDown={(event) => {
+      if (event.target === event.currentTarget && !saving) onClose();
+    }}>
+      <section className="account-modal auth-card" role="dialog" aria-modal="true" aria-labelledby="account-modal-title">
+        <button className="icon-btn account-modal-close" type="button" aria-label="Close" onClick={onClose} disabled={saving}>
+          <X size={17} />
+        </button>
+        <div className="auth-brand-mark"><Database size={22} /></div>
+        <p className="auth-eyebrow">AWS CONNECTION</p>
+        <h1 id="account-modal-title">Add AWS account</h1>
+        <p className="auth-subtitle">CostPilot stores the role ARN and assumes it when syncing. AWS access keys are not collected by this form.</p>
+
+        <form className="login-form" onSubmit={submit} noValidate>
+          <label htmlFor="aws-account-name">Account name</label>
+          <input id="aws-account-name" autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Production" disabled={saving} />
+
+          <label htmlFor="aws-account-id">AWS account ID</label>
+          <input id="aws-account-id" inputMode="numeric" maxLength={12} value={awsAccountId} onChange={(event) => setAwsAccountId(event.target.value.replace(/\D/g, ""))} placeholder="123456789012" disabled={saving} />
+
+          <label htmlFor="aws-role-arn">IAM role ARN</label>
+          <input id="aws-role-arn" value={roleArn} onChange={(event) => setRoleArn(event.target.value)} placeholder="arn:aws:iam::123456789012:role/CostPilotReadOnlyRole" disabled={saving} />
+          <small className="account-form-hint">The role must trust the AWS identity used by this CostPilot deployment.</small>
+
+          <label htmlFor="aws-default-region">Default region <span>(optional)</span></label>
+          <input id="aws-default-region" value={defaultRegion} onChange={(event) => setDefaultRegion(event.target.value)} placeholder="us-east-1" disabled={saving} />
+          <small className="account-form-hint">First discovery enables only this region if available. If left blank or unavailable, enable a region in Region settings before syncing resources.</small>
+
+          {error && <p className="account-form-error" role="alert">{error}</p>}
+          <div className="account-form-actions">
+            <button className="secondary-btn" type="button" onClick={onClose} disabled={saving}>Cancel</button>
+            <button className="primary-btn" type="submit" disabled={saving}>
+              {saving ? "Adding…" : "Add account"}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
   );
 }
 
@@ -1614,6 +2351,7 @@ function App({ user, onLogout, logoutLoading, logoutError }) {
   const [selectedResource, setSelectedResource] = useState(null);
   const [selectedResourceMetrics, setSelectedResourceMetrics] = useState([]);
   const [toast, setToast] = useState("");
+  const [accountDialogOpen, setAccountDialogOpen] = useState(false);
 
   const [accounts, setAccounts] = useState([]);
   const [accountId, setAccountId] = useState("");
@@ -1637,6 +2375,8 @@ const [forecastLoading, setForecastLoading] = useState(false);
   const [resources, setResources] = useState([]);
   const [recs, setRecs] = useState([]);
   const [audit, setAudit] = useState([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState("");
   const [tfItems, setTfItems] = useState([]);
 
   const [loading, setLoading] = useState(true);
@@ -1645,6 +2385,7 @@ const [forecastLoading, setForecastLoading] = useState(false);
   const [errorStatus, setErrorStatus] = useState(null);
 
   const dashboardRequestSequence = useRef(0);
+  const auditRequestSequence = useRef(0);
   const costTrendRequestSequence = useRef(0);
   const selectedCostRequestSequence = useRef(0);
   const forecastRequestSequence = useRef(0);
@@ -1659,9 +2400,36 @@ const [forecastLoading, setForecastLoading] = useState(false);
     setTimeout(() => setToast(""), 3000);
   };
 
+  const loadAuditData = async (selectedAccountId = accountId) => {
+    const requestId = ++auditRequestSequence.current;
+    if (!selectedAccountId) {
+      setAudit([]);
+      setAuditError("");
+      setAuditLoading(false);
+      return;
+    }
+    setAuditLoading(true);
+    setAuditError("");
+    try {
+      const result = await api.getAuditEvents(selectedAccountId, 200);
+      if (requestId === auditRequestSequence.current
+          && activeAccountId.current === selectedAccountId) {
+        setAudit(Array.isArray(result) ? result : []);
+      }
+    } catch (loadError) {
+      if (requestId === auditRequestSequence.current
+          && activeAccountId.current === selectedAccountId) {
+        setAuditError(requestErrorMessage(loadError, "Could not load audit history."));
+      }
+    } finally {
+      if (requestId === auditRequestSequence.current) setAuditLoading(false);
+    }
+  };
+
   const navigate = (name) => {
     setPage(name);
     setMobileOpen(false);
+    if (name === "Audit Log") void loadAuditData(accountId);
   };
 
   const loadData = async (selectedAccountId = accountId) => {
@@ -1691,6 +2459,8 @@ const [forecastLoading, setForecastLoading] = useState(false);
         setCostForecast(emptyCostForecast);
         setResources([]);
         setRecs([]);
+        setAudit([]);
+        setAuditError("");
         setSelectedResource(null);
         setSelectedResourceMetrics([]);
         return;
@@ -1700,6 +2470,7 @@ const [forecastLoading, setForecastLoading] = useState(false);
         activeAccountId.current = resolvedAccountId;
         setAccountId(resolvedAccountId);
       }
+      void loadAuditData(resolvedAccountId);
 
       const [dashboardData, costsData, costSummaryData, resourcesData, recommendationsData] = await Promise.all([
         api.getDashboard(resolvedAccountId),
@@ -1735,7 +2506,7 @@ const [forecastLoading, setForecastLoading] = useState(false);
           return mapResource(
             resource,
             Array.isArray(metrics) ? metrics : [],
-            resourceCosts.get(resource.id) || 0
+            resourceCosts.has(resource.id) ? resourceCosts.get(resource.id) : null
           );
         })
       );
@@ -1750,16 +2521,26 @@ const [forecastLoading, setForecastLoading] = useState(false);
       const mappedRecommendations = await Promise.all(
         rawRecommendations.map(async (recommendation) => {
           let evidence = [];
+          let executionAction = null;
           try {
             evidence = await api.getRecommendationEvidence(recommendation.id);
           } catch {
             evidence = [];
           }
+          if (!String(recommendation.status || "").toUpperCase().includes("PENDING")) {
+            try {
+              executionAction = await api.getRecommendationAction(recommendation.id);
+            } catch {
+              executionAction = null;
+            }
+          }
 
           return mapRecommendation(
             recommendation,
             resourceById,
-            Array.isArray(evidence) ? evidence : []
+            Array.isArray(evidence) ? evidence : [],
+            dashboardData?.currency || costSummaryData?.currency || "USD",
+            executionAction
           );
         })
       );
@@ -1773,8 +2554,6 @@ const [forecastLoading, setForecastLoading] = useState(false);
       setResources(mappedResources);
       setRecs(mappedRecommendations);
 
-      // Audit/Terraform are intentionally empty until their backend APIs exist.
-      setAudit([]);
       setTfItems([]);
     } catch (err) {
       if (isCurrentRequest()) {
@@ -2025,6 +2804,8 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
     setCostForecast(emptyCostForecast);
     setResources([]);
     setRecs([]);
+    setAudit([]);
+    setAuditError("");
     setSelectedResource(null);
     setSelectedResourceMetrics([]);
     resourceDetailRequestSequence.current++;
@@ -2040,6 +2821,13 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
     await loadData(nextAccountId);
   };
 
+  const handleCreateAccount = async (accountRequest) => {
+    const createdAccount = await api.createAccount(accountRequest);
+    setAccountDialogOpen(false);
+    showToast("AWS account added. Discover regions and enable at least one before syncing resources.");
+    await handleAccountChange(createdAccount.id);
+  };
+
   const handleSync = async () => {
     if (!accountId) {
       showToast("Create/select an AWS account in CostPilot first.");
@@ -2051,19 +2839,25 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
     const regionSyncRequestId = ++regionDiscoverySequence.current;
     setRegionDiscoveryLoading(true);
     try {
-      await api.syncRegions(syncingAccountId);
-      if (activeAccountId.current !== syncingAccountId
-          || regionSyncRequestId !== regionDiscoverySequence.current) return;
+      const result = await api.syncAccountData(syncingAccountId);
+      if (activeAccountId.current !== syncingAccountId) return;
       await loadRegionConfigurations(syncingAccountId);
       if (activeAccountId.current !== syncingAccountId) return;
       if (regionSyncRequestId === regionDiscoverySequence.current) {
         setRegionDiscoveryLoading(false);
       }
-      const result = await api.syncAccount(syncingAccountId);
-      if (activeAccountId.current === syncingAccountId) {
-        showToast(result || "AWS synchronization completed.");
-        await loadData(syncingAccountId);
-      }
+      const summary = `${result.regionsDiscovered} regions, ${result.resourcesDiscovered} resources, ${result.costRecordsSaved} cost rows, `
+        + `${result.metricSamplesSaved} metric samples; ${result.recommendationsGenerated} recommendations.`;
+      const warnings = [
+        !result.regionSyncSucceeded ? "Region discovery failed." : "",
+        !result.resourceSyncSucceeded ? "EC2 inventory sync failed; check Region settings and role permissions." : "",
+        !result.costSyncSucceeded ? "Cost Explorer sync failed." : "",
+        result.metricSyncSucceeded === false || result.metricSyncFailures > 0
+          ? `${result.metricSyncFailures || 0} metric syncs failed.` : "",
+        !result.recommendationGenerationSucceeded ? "Recommendation generation failed." : "",
+      ].filter(Boolean);
+      showToast([summary, ...warnings].join(" "));
+      await loadData(syncingAccountId);
     } catch (err) {
       console.error(err);
       if (activeAccountId.current === syncingAccountId) {
@@ -2127,6 +2921,47 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
     setDrawerRec(recommendation);
   };
 
+  const handleResizeActionChanged = (recommendationId, action) => {
+    const status = String(action?.status || "").toUpperCase();
+    const previousStatus = String(recs.find((item) => item.backendId === recommendationId)
+      ?.executionAction?.status || "").toUpperCase();
+    const recommendationStatus = status === "REJECTED"
+      ? "REJECTED"
+      : status === "SUCCEEDED"
+        ? "APPLIED"
+        : status === "FAILED"
+          ? "FAILED"
+          : "APPROVED";
+    const update = (recommendation) => recommendation.backendId === recommendationId
+      ? { ...recommendation, status: recommendationStatus, executionAction: action }
+      : recommendation;
+    setRecs((current) => current.map(update));
+    setDrawerRec((current) => current?.backendId === recommendationId
+      ? update(current)
+      : current);
+    if (previousStatus !== status) void loadAuditData(accountId);
+    if (["REJECTED", "SUCCEEDED", "FAILED"].includes(status)) {
+      void loadData(accountId);
+    }
+  };
+
+  const handleManualResizeCompleted = (targetInstanceType) => {
+    const selectedId = selectedResource?.id;
+    if (selectedId) {
+      setSelectedResource((current) => current?.id === selectedId
+        ? {
+            ...current,
+            instance: targetInstanceType,
+            raw: { ...current.raw, instanceType: targetInstanceType, status: "running" },
+            status: "running",
+          }
+        : current);
+    }
+    void loadData(accountId);
+    void loadAuditData(accountId);
+    showToast(`Instance resize completed: ${targetInstanceType}.`);
+  };
+
   const handleUnsupportedAction = (message) => {
     showToast(message);
     setDrawerRec(null);
@@ -2134,7 +2969,9 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
 
   const badges = {
     Recommendations: recs.length,
-    Approvals: recs.length,
+    Approvals: recs.filter((recommendation) => recommendation.status === "PENDING"
+      && recommendation.recommendationType === "RIGHTSIZE_EC2"
+      && recommendation.hasPriceEstimate).length,
     "Terraform Center": tfItems.filter((t) => t.stage === "pending").length,
   };
 
@@ -2164,6 +3001,7 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
           setAccount={handleAccountChange}
           accountOptions={accountOptions}
           accountLabel={selectedAccount?.name || selectedAccount?.accountId || "No account"}
+          onAddAccount={() => setAccountDialogOpen(true)}
           region={region}
           setRegion={setRegion}
           regions={regionConfigurations}
@@ -2201,8 +3039,13 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
             </div>
           )}
 
-          {!loading && page === "Dashboard" && (
+          {!loading && !error && accounts.length === 0 && (
+            <AccountOnboarding onAddAccount={() => setAccountDialogOpen(true)} />
+          )}
+
+          {!loading && accounts.length > 0 && page === "Dashboard" && (
             <Dashboard
+              accountId={accountId}
               recs={recs}
               tfItems={tfItems}
               audit={audit}
@@ -2220,7 +3063,7 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
             />
           )}
 
-          {!loading && page === "Recommendations" && (
+          {!loading && accounts.length > 0 && page === "Recommendations" && (
             <Recommendations
               recs={recs}
               currency={currency}
@@ -2228,7 +3071,7 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
             />
           )}
 
-          {!loading && page === "Resources" && (
+          {!loading && accounts.length > 0 && page === "Resources" && (
             <Resources
               resources={resources}
               navigate={navigate}
@@ -2239,12 +3082,13 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
             />
           )}
 
-          {!loading && page === "Resource Detail" && (
+          {!loading && accounts.length > 0 && page === "Resource Detail" && (
             <ResourceDetail
               resource={selectedResource}
               metrics={selectedResourceMetrics}
               navigate={navigate}
               currency={currency}
+              onResizeCompleted={handleManualResizeCompleted}
               onGenerate={() =>
                 handleUnsupportedAction(
                   "Terraform generation is not connected yet. The backend Terraform job API is the next execution layer."
@@ -2253,7 +3097,7 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
             />
           )}
 
-          {!loading && page === "Terraform Center" && (
+          {!loading && accounts.length > 0 && page === "Terraform Center" && (
             <TerraformCenter
               items={tfItems}
               onApply={() =>
@@ -2264,19 +3108,18 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
             />
           )}
 
-          {!loading && page === "Agent Activity" && (
+          {!loading && accounts.length > 0 && page === "Agent Activity" && (
             <AgentActivity accountId={accountId} />
           )}
 
-          {!loading && page === "Approvals" && (
+          {!loading && accounts.length > 0 && page === "Approvals" && (
             <Approvals
               recs={recs}
-              currency={currency}
               openRec={handleReviewRecommendation}
             />
           )}
 
-          {!loading && page === "Forecast" && (
+          {!loading && accounts.length > 0 && page === "Forecast" && (
             <Forecast
               dashboard={dashboard}
               currency={currency}
@@ -2285,11 +3128,16 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
             />
           )}
 
-          {!loading && page === "Audit Log" && (
-            <AuditLog rows={audit} />
+          {!loading && accounts.length > 0 && page === "Audit Log" && (
+            <AuditLog
+              rows={audit}
+              loading={auditLoading}
+              error={auditError}
+              onRefresh={() => loadAuditData(accountId)}
+            />
           )}
 
-          {!loading && page === "Dashboard" && !error && (
+          {!loading && accounts.length > 0 && page === "Dashboard" && !error && (
             <div className="page-tools">
               <button className="secondary-btn" onClick={handleSync} disabled={syncing}>
                 <RefreshCw size={15} /> {syncing ? "Syncing AWS…" : "Sync AWS"}
@@ -2301,6 +3149,13 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
           )}
         </main>
       </div>
+
+      {accountDialogOpen && (
+        <AddAwsAccountDialog
+          onClose={() => setAccountDialogOpen(false)}
+          onCreate={handleCreateAccount}
+        />
+      )}
 
       <button className="copilot-fab" onClick={() => setChatOpen(true)}>
         <Sparkles size={17} /> Ask FinOps Agent
@@ -2315,16 +3170,7 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
           accountId={accountId}
           currency={currency}
           close={() => setDrawerRec(null)}
-          onApprove={() =>
-            handleUnsupportedAction(
-              "Approval is currently read-only. The Spring Boot approval/action endpoints are not implemented yet."
-            )
-          }
-          onReject={() =>
-            handleUnsupportedAction(
-              "Rejection is currently read-only. The Spring Boot approval/action endpoints are not implemented yet."
-            )
-          }
+          onActionChanged={handleResizeActionChanged}
         />
       )}
 

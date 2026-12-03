@@ -15,6 +15,9 @@ import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.services.costexplorer.CostExplorerClient;
 import software.amazon.awssdk.services.costexplorer.model.CostExplorerException;
 import software.amazon.awssdk.services.costexplorer.model.DateInterval;
+import software.amazon.awssdk.services.costexplorer.model.Dimension;
+import software.amazon.awssdk.services.costexplorer.model.DimensionValues;
+import software.amazon.awssdk.services.costexplorer.model.Expression;
 import software.amazon.awssdk.services.costexplorer.model.GetCostAndUsageRequest;
 import software.amazon.awssdk.services.costexplorer.model.GetCostAndUsageResponse;
 import software.amazon.awssdk.services.costexplorer.model.Group;
@@ -101,7 +104,11 @@ public class CostRecordService {
         // included in the month-to-date window and in the matching DB replacement.
         LocalDate endDateExclusive = today.plusDays(1);
 
-        GetCostAndUsageRequest request = buildRequest(startDate, endDateExclusive);
+        GetCostAndUsageRequest request = buildRequest(
+                awsAccount,
+                startDate,
+                endDateExclusive
+        );
         List<List<ResultByTime>> resultPages = fetchAllPages(awsAccount, request);
         ValidatedCostData completeData = validateAndTransform(
                 awsAccount,
@@ -129,6 +136,7 @@ public class CostRecordService {
     }
 
     private GetCostAndUsageRequest buildRequest(
+            AwsAccount awsAccount,
             LocalDate startDate,
             LocalDate endDateExclusive
     ) {
@@ -149,6 +157,15 @@ public class CostRecordService {
                 .granularity("DAILY")
                 .metrics("UnblendedCost")
                 .groupBy(serviceGroup, recordTypeGroup)
+                // A management-account role can see organization-wide charges.
+                // Scope every sync to the exact AWS account represented by the
+                // selected CostPilot account before storing any returned rows.
+                .filter(Expression.builder()
+                        .dimensions(DimensionValues.builder()
+                                .key(Dimension.LINKED_ACCOUNT)
+                                .values(awsAccount.getAccountId())
+                                .build())
+                        .build())
                 .build();
     }
 

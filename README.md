@@ -34,11 +34,12 @@ Observe  →  Analyze  →  Recommend  →  (Approved) Act  →  Verify
 |---|---|---|
 | **AWS accounts & regions** | Manage connected accounts, sync available regions | 🟡 Implemented, verifying |
 | **EC2 discovery** | Discover instances, store state, type, tags and Terraform-related metadata | 🟡 Implemented, verifying |
-| **CloudWatch metrics** | Sync CPU utilization per instance, expose via API | 🟡 Implemented, verifying |
+| **CloudWatch metrics** | Sync 14 days of CPU, network, instance-store disk and instance-level EBS metrics; use existing CWAgent memory metrics when available; expose quality summaries | 🟡 Implemented, verifying |
 | **Cost Explorer sync** | Pull cost data per account into PostgreSQL | 🟡 Implemented, verifying |
 | **Cost analytics & dashboard APIs** | Aggregate stored costs for the dashboard | 🟡 Implemented |
-| **Rightsizing recommendations** | Rule-based EC2 recommendations with **evidence, confidence and risk** | 🟡 Implemented, validating |
-| **React dashboard** | Accounts, costs, resources, metrics, recommendations (no mock data) | 🟡 Wired to backend, build being verified |
+| **Rightsizing recommendations** | Advisory EC2 same-family sizing using CPU and memory coverage, compatibility checks, AWS On-Demand prices, evidence, confidence and risk | 🟡 Implemented; live AWS behavior remains to be confirmed |
+| **Recommendation approvals** | Admin approval or rejection, durable action record, tag-gated EC2 resize, and progress in the recommendation drawer | 🟡 Implemented; live resize remains to be confirmed |
+| **React dashboard** | Accounts, costs, resources, metrics, recommendation costs, evidence and status (no mock data) | 🟡 Production bundle builds; hosting remains |
 | **AI agent** (Python, FastAPI, LangGraph) | Account-scoped billing chat and analysis; advisory recommendation review with OpenRouter's free Nemotron endpoint | 🟡 Implemented, integration verification in progress |
 | **Terraform plan/apply with approval** | Controlled, human-approved changes | 📋 Planned |
 
@@ -68,7 +69,7 @@ The agent is read-only: it receives selected-account billing context and recomme
 - **AWS access stays in the backend.** The frontend never holds credentials; it calls REST endpoints through a single API module (`src/api.js`) and a Vite `/api` proxy.
 - **Store, don't just proxy.** Cost and resource data is persisted in PostgreSQL so the app can do historical comparison and keep resource records independent of what AWS returns right now.
 - **Rules before AI.** Recommendations come from a deterministic rule engine. The AI agent explains account billing and reviews recommendation evidence; its review is advisory and does not replace the rule engine or change recommendation state.
-- **Recommend, don't auto-apply.** CPU alone does not prove an instance is oversized, so output is "investigate this", never an automatic change. Risky actions will require explicit approval and an audit trail.
+- **Human-controlled resizing.** CostPilot only changes an EC2 instance after an admin explicitly confirms it is non-production and approves it. The worker rechecks fresh metrics, instance compatibility, production/Terraform/Auto Scaling indicators, and the `CostPilotResize=true` opt-in tag before stop/change/start. Each decision and job status is saved; no live resize has been verified yet.
 - **Separate AI service.** The Python agent is isolated from the Java core so each can evolve and deploy independently.
 - <!-- TODO: add 1-2 decisions only you can describe, e.g. how repeated cost syncs avoid duplicate records. -->
 
@@ -130,14 +131,16 @@ curl http://localhost:8080/api/health
 >
 > **Security note:** Never commit credentials. Use an AWS CLI profile or IAM role with only the permissions you need.
 
+For the public demo stack, administrator bootstrap, AWS permissions and server setup, see the [deployment guide](deploy/README.md).
+
 ## Known limitations
 
 Being upfront about what is still being verified:
 
 - **Cost accuracy.** Cost Explorer results are still being reconciled with the AWS billing console. Credits, discounts, metric choice (unblended vs net/amortized), date range and billing-data delay can all make the two differ.
 - **Terminated instances.** Discovery reflects current EC2 state. Reliably tracking terminated instances needs lifecycle reconciliation (and CloudTrail for history), which is in progress.
-- **Rightsizing uses CPU only.** Memory, network and disk are not yet considered, so recommendations are prompts to investigate, not instructions.
-- **Frontend build.** Dashboard integration is complete but the full production build is still being verified.
+- **Right-sizing scope.** The rule uses CPU and CWAgent memory percentiles, and does not model network, storage, application latency, discounts, taxes or workload-specific behavior. Every recommendation remains advisory.
+- **Metric availability.** Instances need fresh CPU and CWAgent memory observations with at least 90% coverage over the 14-day window; otherwise they receive no right-sizing recommendation.
 - **External model data handling.** The free Nemotron endpoint may log prompts for security and model improvement. Review the provider terms before sending customer billing or recommendation data.
 - **No Terraform automation yet.** Human-approved plan/apply is still on the roadmap below.
 
@@ -153,7 +156,8 @@ Being upfront about what is still being verified:
 - [ ] Green frontend build, Docker Compose for one-command setup
 - [ ] GitHub Actions CI (build + test on every push)
 - [x] Read-only AI agent: account-scoped billing chat and analysis, plus advisory recommendation review
-- [ ] Policy engine, savings estimates, approval workflow, audit log
+- [x] Evidence-backed savings estimates, recommendation approval, EC2 resize progress, audit log
+- [ ] Policy engine
 - [ ] Terraform plan/apply with human approval and post-change verification
 - [ ] Deploy to AWS with a live demo
 

@@ -1,0 +1,81 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: costpilot
+      POSTGRES_USER: costpilot
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U costpilot -d costpilot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  agent:
+    build: ./agent-service
+    restart: unless-stopped
+    environment:
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      COSTPILOT_AGENT_SERVICE_SECRET: ${COSTPILOT_AGENT_SERVICE_SECRET:?Set a 32+ character service secret in .env}
+    expose:
+      - "8000"
+
+  backend:
+    build: ./costpilot-backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      agent:
+        condition: service_started
+    environment:
+      SPRING_PROFILES_ACTIVE: demo
+      DB_URL: jdbc:postgresql://db:5432/costpilot
+      DB_USERNAME: costpilot
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      COSTPILOT_AGENT_URL: http://agent:8000
+      COSTPILOT_AGENT_SERVICE_SECRET: ${COSTPILOT_AGENT_SERVICE_SECRET:?Set a 32+ character service secret in .env}
+      COSTPILOT_RESEND_API_KEY: ${COSTPILOT_RESEND_API_KEY:-}
+      COSTPILOT_EMAIL_FROM: ${COSTPILOT_EMAIL_FROM:-onboarding@resend.dev}
+      AWS_PROFILE: ${AWS_PROFILE:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      COSTPILOT_BOOTSTRAP_ADMIN_ENABLED: "false"
+      SESSION_COOKIE_SECURE: "true"
+    expose:
+      - "8080"
+
+  frontend:
+    build:
+      context: "./costpilot-frontend "
+    restart: unless-stopped
+    depends_on:
+      - backend
+    expose:
+      - "80"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - frontend
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN to a DNS name pointing to this host}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

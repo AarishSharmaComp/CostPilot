@@ -2,6 +2,8 @@ package com.costpilot.aws.controller;
 
 import com.costpilot.aws.dto.ResourceMetricResponse;
 import com.costpilot.aws.service.ResourceMetricQueryService;
+import com.costpilot.aws.service.MetricObservationQualityService;
+import com.costpilot.aws.dto.MetricQualityResponse;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -12,11 +14,14 @@ import java.util.UUID;
 public class ResourceMetricController {
 
     private final ResourceMetricQueryService resourceMetricQueryService;
+    private final MetricObservationQualityService metricObservationQualityService;
 
     public ResourceMetricController(
-            ResourceMetricQueryService resourceMetricQueryService
+            ResourceMetricQueryService resourceMetricQueryService,
+            MetricObservationQualityService metricObservationQualityService
     ) {
         this.resourceMetricQueryService = resourceMetricQueryService;
+        this.metricObservationQualityService = metricObservationQualityService;
     }
 
     @GetMapping("/{resourceId}/metrics")
@@ -35,5 +40,12 @@ public class ResourceMetricController {
                 resourceId,
                 metricName
         );
+    }
+
+    @GetMapping("/{resourceId}/metrics/quality")
+    public List<MetricQualityResponse> getMetricQuality(
+            @PathVariable UUID resourceId
+    ) {
+        return metricObservationQualityService.getQuality(resourceId);
     }
 }

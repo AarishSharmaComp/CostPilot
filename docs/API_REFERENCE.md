@@ -17,6 +17,7 @@ The Java API defaults to `http://localhost:8080`. The Vite development proxy sen
 | POST | `/api/aws/accounts` | Create account; requires nonblank `accountId` and `name`; optional `roleArn`, `status`, `defaultRegion`. |
 | PUT | `/api/aws/accounts/{id}` | Update account using the create request shape. |
 | DELETE | `/api/aws/accounts/{id}` | Delete account. |
+| POST | `/api/aws/accounts/{accountId}/sync-all` | Run region discovery, EC2 inventory, Cost Explorer, running-instance metrics, and recommendation generation. Returns per-stage counts and success flags; an individual stage failure does not stop later stages. Unknown account UUIDs return 404. |
 | GET | `/api/aws/regions?accountId={uuid}` | List discovered region configuration for one internal AWS account UUID. |
 | POST | `/api/aws/regions/sync?accountId={uuid}` | Discover available regions through the selected account's assumed role. On first discovery, only the account's configured `defaultRegion` is enabled when AWS returns it; other regions start disabled. Later discoveries preserve preferences for available regions and disable (but retain) mappings AWS omits. |
 | PUT | `/api/aws/regions/{regionCode}?accountId={uuid}` | Set `{ "enabled": true|false }` for one discovered region in the selected account. |
@@ -35,7 +36,15 @@ AWS clients use the selected account's stored `roleArn` through the existing STS
 | GET | `/api/aws/resources/ec2` | Legacy EC2 response; service code is hard-coded to one internal account UUID. |
 | GET | `/api/aws/resources/{resourceId}/metrics` | List stored metrics for resource UUID. |
 | GET | `/api/aws/resources/{resourceId}/metrics/{metricName}` | List stored metrics for a name such as `CPUUtilization`. |
-| POST | `/api/aws/resources/{resourceId}/metrics/cpu/sync` | Fetch/persist seven days of CPU datapoints for resource UUID. |
+| GET | `/api/aws/resources/{resourceId}/metrics/quality` | Summarize the configured observation window for supported metrics, including sample coverage, freshness, average, p95, p99, and peak. Missing values remain null. |
+| GET | `/api/aws/resources/{resourceId}/resize-options` | Query AWS for compatible sizes in the instance's current family and region. Only running, tagged, non-production, EBS-backed, on-demand instances outside Auto Scaling/Terraform are eligible. |
+| GET | `/api/aws/resources/{resourceId}/resize-action` | Return the latest manual resize request for this resource, or an empty response if none exists. |
+| POST | `/api/aws/resources/{resourceId}/resize` | Require `{ "targetInstanceType": "m-family.size", "confirmImpact": true, "note": "optional" }`; recheck compatibility and queue a manual size change. The worker still performs the guarded stop/change/start sequence. |
+| GET | `/api/aws/resize-actions/{actionId}` | Read current status and progress for a recommendation or manual resize action. |
+| POST | `/api/aws/resources/{resourceId}/metrics/cpu/sync` | Fetch/persist the configured observation window of CPU datapoints for resource UUID. |
+| POST | `/api/aws/resources/{resourceId}/metrics/sync` | Fetch/persist supported CPU, network, instance-store disk, instance-level EBS, and available `CWAgent` `mem_used_percent` datapoints. |
+
+Metric collection defaults to a 14-day window and five-minute periods. The window, period, 90% minimum coverage threshold, and stale-sample interval are configurable through `costpilot.metrics.*` properties. `DiskRead*` and `DiskWrite*` refer to EC2 instance-store metrics; `EBSRead*` and `EBSWrite*` are separate EC2 instance-level EBS totals. Metric sync is available through the per-resource route and the account-wide sync action. Existing samples are updated if AWS returns a revised value for the same timestamp.
 
 ## Costs and dashboard
 
@@ -65,9 +74,22 @@ All dashboard and analytics routes require an account UUID and query rows throug
 | GET | `/api/recommendations/resource/{resourceId}` | Filter by internal resource UUID. |
 | GET | `/api/recommendations/status/{status}` | Filter by exact status value. |
 | GET | `/api/recommendations/{recommendationId}/evidence` | List persisted evidence. |
-| POST | `/api/recommendations/generate/{accountId}` | Run the EC2 CPU threshold rule and create recommendations. |
+| GET | `/api/recommendations/{recommendationId}/action` | Read the saved approval/rejection decision and resize job progress. |
+| POST | `/api/recommendations/{recommendationId}/approve` | Require `{ "confirmImpact": true, "note": "optional" }`; records the admin and queues an EC2 resize job, returning 202. |
+| POST | `/api/recommendations/{recommendationId}/reject` | Optionally accepts `{ "note": "..." }`; records the admin and rejects the recommendation without AWS changes. |
+| POST | `/api/recommendations/generate/{accountId}` | Run deterministic EC2 right-sizing rules using compatibility, CPU and memory quality, and public On-Demand pricing. |
 
-No approve, reject, dismiss, or status-update endpoint exists.
+Approval is available only for a pending, priced EC2 right-sizing recommendation with fresh CPU/memory evidence and a current resource snapshot. The backend rechecks those conditions before queuing and again before AWS changes. The worker only handles running, EBS-root instances with `CostPilotResize=true`; it blocks known production, Terraform-managed, and Auto Scaling instances. The admin must explicitly confirm non-production use and downtime. Job states are `QUEUED`, `PREFLIGHT`, `STOPPING`, `MODIFYING`, `STARTING`, `SUCCEEDED`, and `FAILED`; rejected decisions use `REJECTED`.
+
+The resource detail page also supports an explicit manual size request within the current EC2 family, including larger targets. AWS compatibility is checked when listing choices and again by the worker. Manual changes do not use recommendation metrics or show a price quote; the user confirms interruption and possible cost changes, and should verify regional pricing and discounts before queuing. The same tag, non-production, EBS, on-demand, Terraform, and Auto Scaling guards apply.
+
+## Audit history
+
+| Method | Route | Behavior |
+|---|---|---|
+| GET | `/api/audit-events?accountId={uuid}&limit=200` | Return the latest account-scoped AWS sync, generated-recommendation, approval/rejection, and resize-phase events. `limit` is capped at 500. Omit `accountId` only for an administrator-wide view. |
+
+Audit rows snapshot the actor, action, result, summary, account/resource labels, region, related recommendation/resize IDs, and UTC event time. The API has no update/delete route; business access requires an authenticated `ADMIN` session.
 
 ## Agent API
 
@@ -78,9 +100,10 @@ The browser calls these Spring Boot routes through the shared `/api` base URL. T
 | POST | `/api/agent/chat` | `{ "message": "...", "accountId": "<uuid>" }` | `{ "response": "..." }` |
 | POST | `/api/agent/analyze` | `{ "question": "...", "accountId": "<uuid>" }` | `{ "analysis": "..." }` |
 | POST | `/api/agent/validate-recommendation` | `{ "recommendationId": "<uuid>", "accountId": "<uuid>" }` | `{ "validationStatus": "...", "technicallyValid": false, "confidenceAdjustment": 0.0, "reasoning": "...", "missingEvidence": [], "suggestedAction": "...", "safetyConcerns": [] }` |
+| POST | `/api/agent/email/account/{accountId}` | `{ "sections": ["SPEND", "RESOURCES", "RECOMMENDATIONS"], "instructions": "optional note" }` | `{ "status": "SENT", "recipientEmail": "campusconnektt@gmail.com", "subject": "...", "sentAt": "..." }` |
 
-The internal FastAPI service defaults to `http://localhost:8000`. Its `/health` route is public. Its `/api/agent/chat`, `/api/agent/analyze`, and `/api/agent/validate-recommendation` routes require the `X-CostPilot-Agent-Secret` header and are not browser APIs. The agent uses only `nvidia/nemotron-3.5-super-vl:free`; see [AI Agent Integration](AI_AGENT_INTEGRATION.md) for configuration and data-handling constraints.
+The dashboard email route is handled by Spring and sends a deterministic snapshot of the selected account's stored data directly through Resend; it does not send that report to OpenRouter. Set `COSTPILOT_RESEND_API_KEY` in the backend environment. `COSTPILOT_EMAIL_FROM` defaults to Resend's `onboarding@resend.dev` testing sender; Resend restricts that sender to the email address on the Resend account. Sending to other recipients requires a verified sending domain. The internal FastAPI service defaults to `http://localhost:8000`. Its `/health` route is public. Its `/api/agent/chat`, `/api/agent/analyze`, and `/api/agent/validate-recommendation` routes require the `X-CostPilot-Agent-Secret` header and are not browser APIs. The agent uses only `nvidia/nemotron-3.5-super-vl:free`; see [AI Agent Integration](AI_AGENT_INTEGRATION.md) for configuration and data-handling constraints.
 
 ## Error and verification notes
 
-Agent upstream failures are mapped to a generic `503` by Spring. FastAPI uses `503` when OpenRouter is not configured, `502` for model/provider request failures, and `401`/`403` for internal service authentication failures. These routes are documented from the controller mappings; a successful live OpenRouter request has not been made.
+Agent upstream failures are mapped to a generic `503` by Spring. FastAPI uses `503` when OpenRouter is not configured, `502` for model/provider request failures, and `401`/`403` for internal service authentication failures. A fixed-prompt FastAPI chat smoke test returned HTTP 200 from OpenRouter; the full Spring/browser/database flow remains unverified.

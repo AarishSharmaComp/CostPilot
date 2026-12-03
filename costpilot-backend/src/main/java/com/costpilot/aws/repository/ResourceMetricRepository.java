@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface ResourceMetricRepository extends JpaRepository<ResourceMetric, Long> {
@@ -22,10 +23,17 @@ public interface ResourceMetricRepository extends JpaRepository<ResourceMetric, 
             LocalDateTime startTime,
             LocalDateTime endTime
     );
-    boolean existsByResource_IdAndMetricNameAndTimestampAndStatistic(
-        UUID resourceId,
-        String metricName,
-        LocalDateTime timestamp,
-        String statistic
-);
+
+    List<ResourceMetric> findByResource_IdAndTimestampBetween(
+            UUID resourceId,
+            LocalDateTime startTime,
+            LocalDateTime endTime
+    );
+
+    Optional<ResourceMetric> findFirstByResource_IdAndMetricNameAndTimestampAndStatisticOrderByIdAsc(
+            UUID resourceId,
+            String metricName,
+            LocalDateTime timestamp,
+            String statistic
+    );
 }

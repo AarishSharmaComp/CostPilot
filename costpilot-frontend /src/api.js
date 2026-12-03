@@ -114,6 +114,11 @@ export const api = {
   logout: () => request("/auth/logout", { method: "POST" }),
 
   getAccounts: () => request("/aws/accounts"),
+  createAccount: (account) =>
+    request("/aws/accounts", {
+      method: "POST",
+      body: JSON.stringify(account),
+    }),
   getDashboard: (accountId) =>
     request(`/dashboard?accountId=${encodeURIComponent(accountId)}`),
 
@@ -122,6 +127,8 @@ export const api = {
 
   getResourceMetrics: (resourceId, metricName = "CPUUtilization") =>
     request(`/aws/resources/${resourceId}/metrics/${encodeURIComponent(metricName)}`),
+  getMetricQuality: (resourceId) =>
+    request(`/aws/resources/${resourceId}/metrics/quality`),
 
   getCosts: (accountId) =>
     request(`/aws/costs?accountId=${encodeURIComponent(accountId)}`),
@@ -156,10 +163,43 @@ export const api = {
   getRecommendationEvidence: (recommendationId) =>
     request(`/recommendations/${recommendationId}/evidence`),
 
+  getRecommendationAction: (recommendationId) =>
+    request(`/recommendations/${recommendationId}/action`),
+  getManualResizeOptions: (resourceId) =>
+    request(`/aws/resources/${resourceId}/resize-options`),
+  getLatestManualResizeAction: (resourceId) =>
+    request(`/aws/resources/${resourceId}/resize-action`),
+  queueManualResize: (resourceId, targetInstanceType, confirmImpact, note = "") =>
+    request(`/aws/resources/${resourceId}/resize`, {
+      method: "POST",
+      body: JSON.stringify({ targetInstanceType, confirmImpact, note }),
+    }),
+  getResizeAction: (actionId) =>
+    request(`/aws/resize-actions/${actionId}`),
+  getAuditEvents: (accountId, limit = 200) =>
+    request(accountId
+      ? `/audit-events?accountId=${encodeURIComponent(accountId)}&limit=${limit}`
+      : `/audit-events?limit=${limit}`),
+  approveRecommendation: (recommendationId, confirmImpact, note = "") =>
+    request(`/recommendations/${recommendationId}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ confirmImpact, note }),
+    }),
+  rejectRecommendation: (recommendationId, note = "") =>
+    request(`/recommendations/${recommendationId}/reject`, {
+      method: "POST",
+      body: JSON.stringify({ note }),
+    }),
+
   chatWithAgent: (message, accountId) =>
     request("/agent/chat", {
       method: "POST",
       body: JSON.stringify({ message, accountId }),
+    }),
+  sendAccountEmail: (accountId, sections, instructions = "") =>
+    request(`/agent/email/account/${encodeURIComponent(accountId)}`, {
+      method: "POST",
+      body: JSON.stringify({ sections, instructions }),
     }),
   analyzeAccount: (question, accountId) =>
     request("/agent/analyze", {
@@ -179,6 +219,12 @@ export const api = {
 
   syncAccount: (accountId) =>
     request(`/aws/accounts/${accountId}/sync`, { method: "POST" }),
+  syncAccountData: (accountId) =>
+    request(`/aws/accounts/${accountId}/sync-all`, { method: "POST" }),
+  syncCosts: (accountId) =>
+    request(`/aws/costs/sync/${accountId}`, { method: "POST" }),
+  syncResourceMetrics: (resourceId) =>
+    request(`/aws/resources/${resourceId}/metrics/sync`, { method: "POST" }),
 
   generateRecommendations: (accountId) =>
     request(`/recommendations/generate/${accountId}`, { method: "POST" }),

@@ -14,7 +14,7 @@ flowchart LR
   Agent -->|Chat Completions, free model ID| LLM[OpenRouter]
 ```
 
-The diagram shows code-level connections. A successful live OpenRouter or AWS request has not been made. Spring is the only service that accesses AWS, and the browser reaches the agent only through Spring.
+The diagram shows code-level connections. A fixed-prompt chat request through FastAPI reached OpenRouter successfully; AWS has not been live-verified. Spring is the only service that accesses AWS, and the browser reaches the agent only through Spring.
 
 ## Spring Boot layers
 
@@ -40,11 +40,11 @@ The scheduler and `POST /api/aws/costs/sync/{accountId}` call Cost Explorer for 
 
 ### Resources and metrics
 
-Region sync persists enabled regions. Account resource sync paginates EC2 `DescribeInstances` by active region, upserts resources, replaces tags, and looks up CloudTrail termination events over a 90-day window to mark known instances terminated. CPU metric sync reads seven days of five-minute `AWS/EC2 CPUUtilization` points and persists them. The UI's resource sync does not invoke this metric-sync endpoint.
+Region sync persists enabled regions. Account resource sync paginates EC2 `DescribeInstances` by active region, upserts resources, replaces tags, and looks up CloudTrail termination events over a 90-day window to mark known instances terminated. Manual metric sync reads a configurable observation window (14 days by default) at five-minute periods for CPU, network, instance-store disk, and instance-level EBS metrics. It discovers the emitted `CWAgent` dimensions before reading `mem_used_percent`, when present. A separate quality endpoint returns coverage, latest sample/freshness, average, p95, p99, peak, and missing/incomplete status. The UI's resource sync does not invoke this metric-sync endpoint.
 
-### Recommendations
+### Recommendations and resize approval
 
-Manual generation reads running EC2 resources and the previous seven days of stored CPU points. Instances with average CPU below 20% and no existing non-rejected rightsizing item receive a `PENDING` recommendation and one CPU evidence row. No cost target or savings calculation is made; monetary fields are zero. Status APIs are read-only.
+Manual generation uses deterministic EC2 compatibility checks, fresh CPU and memory quality summaries, and public On-Demand price estimates to persist a pending recommendation with evidence. The optional LLM review is advisory. Admin approve/reject endpoints persist the decision actor and time. Approval queues a durable database action; a scheduled worker rechecks recommendation state, metrics, EC2 type/state, EBS root, the `CostPilotResize=true` opt-in tag, and production/Terraform/Auto Scaling safeguards. It then stops the instance, changes its type, starts it, and persists each phase for UI polling. The admin must explicitly confirm the non-production resource and expected downtime. Failed jobs require AWS state review before another recommendation is generated.
 
 ### Agent
 
@@ -52,7 +52,7 @@ Spring's `/api/agent/chat` and `/api/agent/analyze` routes load stored costs for
 
 ## Frontend
 
-The SPA is concentrated in `costpilot-frontend /src/main.jsx`, with request helpers in `src/api.js` and CSS in `src/styles.css`. The helper uses `VITE_API_BASE_URL` (default `/api`) for chat, account analysis, and recommendation review through Spring. The Agent Activity page runs an account-scoped analysis, and the recommendation drawer can request an advisory LLM review. Forecast, approvals, Terraform actions, audit history, and agent-run history still have placeholders or unsupported actions; see [Implementation status](IMPLEMENTATION_STATUS.md).
+The SPA is concentrated in `costpilot-frontend /src/main.jsx`, with request helpers in `src/api.js` and CSS in `src/styles.css`. The recommendation drawer shows evidence, cost assumptions, approve/reject controls, and resize-job progress. Audit history is backed by an account-scoped Spring API and records syncs, generated recommendations, decisions, and resize phases. Forecast and Terraform actions remain incomplete; see [Implementation status](IMPLEMENTATION_STATUS.md).
 
 ## Architectural constraints and risks
 

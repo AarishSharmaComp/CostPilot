@@ -14,6 +14,7 @@ import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.services.costexplorer.CostExplorerClient;
 import software.amazon.awssdk.services.costexplorer.model.CostExplorerException;
 import software.amazon.awssdk.services.costexplorer.model.DateInterval;
+import software.amazon.awssdk.services.costexplorer.model.Dimension;
 import software.amazon.awssdk.services.costexplorer.model.GetCostAndUsageRequest;
 import software.amazon.awssdk.services.costexplorer.model.GetCostAndUsageResponse;
 import software.amazon.awssdk.services.costexplorer.model.Group;
@@ -116,6 +117,7 @@ class CostRecordServiceTest {
         verify(costExplorerClient).getCostAndUsage(requestCaptor.capture());
         assertEquals("2026-06-01", requestCaptor.getValue().timePeriod().start());
         assertEquals("2026-11-29", requestCaptor.getValue().timePeriod().end());
+        assertLinkedAccountFilter(requestCaptor.getValue(), "111111111111");
         verify(costRecordRepository).deleteSyncedCostRecordsForDate(
                 ACCOUNT_A_ID, LocalDate.parse("2026-11-28")
         );
@@ -171,6 +173,8 @@ class CostRecordServiceTest {
         assertEquals(captured.get(0).granularity(), captured.get(1).granularity());
         assertEquals(captured.get(0).metrics(), captured.get(1).metrics());
         assertEquals(captured.get(0).groupBy(), captured.get(1).groupBy());
+        assertLinkedAccountFilter(captured.get(0), "111111111111");
+        assertLinkedAccountFilter(captured.get(1), "111111111111");
         @SuppressWarnings("unchecked")
         org.mockito.ArgumentCaptor<Iterable<CostRecord>> recordsCaptor =
                 (org.mockito.ArgumentCaptor<Iterable<CostRecord>>) (org.mockito.ArgumentCaptor<?>)
@@ -181,6 +185,35 @@ class CostRecordServiceTest {
         assertEquals(2, combined.size());
         assertTrue(combined.stream().anyMatch(record -> record.getServiceName().equals("Amazon EC2")));
         assertTrue(combined.stream().anyMatch(record -> record.getServiceName().equals("Amazon S3")));
+    }
+
+    @Test
+    void managementAccountSyncFiltersToItsOwnAwsAccountAndKeepsRecordsOnThatAccount() {
+        // A management role can see organization costs, so the request must
+        // select only the management account ID represented by this entity.
+        accountB.setRoleArn("arn:aws:iam::222222222222:role/CostPilotRole");
+        when(costExplorerClient.getCostAndUsage(any(GetCostAndUsageRequest.class)))
+                .thenReturn(completePage(List.of(day(
+                        "2026-11-28", "Amazon EC2", "Usage", "7.50", "USD"
+                )), null));
+
+        assertEquals(1, service.syncCosts(ACCOUNT_B_ID));
+
+        org.mockito.ArgumentCaptor<GetCostAndUsageRequest> requestCaptor =
+                org.mockito.ArgumentCaptor.forClass(GetCostAndUsageRequest.class);
+        verify(costExplorerClient).getCostAndUsage(requestCaptor.capture());
+        assertLinkedAccountFilter(requestCaptor.getValue(), "222222222222");
+
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<Iterable<CostRecord>> recordsCaptor =
+                (org.mockito.ArgumentCaptor<Iterable<CostRecord>>) (org.mockito.ArgumentCaptor<?>)
+                        org.mockito.ArgumentCaptor.forClass(Iterable.class);
+        verify(costRecordRepository).saveAll(recordsCaptor.capture());
+        CostRecord saved = recordsCaptor.getValue().iterator().next();
+        assertEquals(accountB, saved.getAwsAccount());
+        verify(costRecordRepository, never()).deleteSyncedCostRecordsForDate(
+                eq(ACCOUNT_A_ID), any()
+        );
     }
 
     @Test
@@ -800,6 +833,14 @@ class CostRecordServiceTest {
         account.setId(id);
         account.setAccountId(awsAccountId);
         return account;
+    }
+
+    private void assertLinkedAccountFilter(
+            GetCostAndUsageRequest request,
+            String expectedAwsAccountId
+    ) {
+        assertEquals(Dimension.LINKED_ACCOUNT, request.filter().dimensions().key());
+        assertEquals(List.of(expectedAwsAccountId), request.filter().dimensions().values());
     }
 
     private GetCostAndUsageResponse page(List<ResultByTime> results, String nextToken) {

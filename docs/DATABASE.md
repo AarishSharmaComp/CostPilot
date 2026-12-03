@@ -2,9 +2,9 @@
 
 ## Connection and schema behavior
 
-The Spring Boot backend uses Spring Data JPA/Hibernate with PostgreSQL. `application.properties` sets a local PostgreSQL URL/database and username, resolves its datasource password from `${DB_PASSWORD}` (value withheld), sets `spring.jpa.hibernate.ddl-auto=validate`, enables SQL logging, and configures Flyway baselining. Spring resolves `DB_PASSWORD` from the process environment; it does not automatically load the repository-root `.env` file. Standard Spring overrides can also be supplied through `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD`.
+The Spring Boot backend uses Spring Data JPA/Hibernate with PostgreSQL. `application.properties` sets a local PostgreSQL URL/database and username, resolves its datasource password from `${DB_PASSWORD}` (value withheld), sets `spring.jpa.hibernate.ddl-auto=validate`, enables SQL logging, and configures Flyway baselining. Spring resolves `DB_PASSWORD` from the process environment and imports the repository-root `.env` when launched from `costpilot-backend/`. Standard Spring overrides can also be supplied through `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD`.
 
-Flyway dependencies and baseline configuration exist. `src/main/resources/db/migration/V2__account_scoped_aws_regions.sql` adds the account-to-region configuration table. There is still no migration that creates the base application schema. Hibernate validates rather than creates tables, so an empty database will not be initialized by this code.
+Flyway dependencies and baseline configuration exist. `V2__account_scoped_aws_regions.sql` adds the account-to-region configuration table; `V3__recommendation_approval_and_resize_actions.sql` adds the durable approval and EC2 resize action table; `V4__audit_events.sql` adds append-only audit history; `V5__manual_ec2_resizing.sql` permits recommendation-free manual actions and prevents more than one active resize per resource. There is still no migration that creates the base application schema. Hibernate validates rather than creates tables, so an empty database will not be initialized by this code.
 
 ## Entities and relationships
 
@@ -19,10 +19,12 @@ Flyway dependencies and baseline configuration exist. `src/main/resources/db/mig
 | `cost_records` | `CostRecord` | Identity ID, required account relation, optional resource relation, record type, service/region/usage fields, billing date, usage quantity/unit, unblended/blended costs, currency, created time. |
 | `recommendations` | `Recommendation` | UUID ID, account/resource relations, type/title/description, JSON-like current/recommended configurations, cost/savings fields, confidence, risk, environment, production/Terraform flags, reasoning, status/generator, timestamps. |
 | `recommendation_evidence` | `RecommendationEvidence` | UUID ID, required recommendation relation, evidence type, metric/value/unit, observation interval, description, JSONB metadata, created time. |
+| `ec2_resize_actions` | `RecommendationResizeAction` | UUID ID, optional unique recommendation relation, action type, account/resource relations, source/target types, region and EC2 ID, decision actor/time/note, impact confirmation, status/message, execution timestamps. One active resize is allowed per resource. |
+| `audit_events` | `AuditEvent` | UUID ID, account and resource snapshots, actor, action, result, summary, related recommendation/resize IDs, UTC event time. No cascading foreign keys, so rows remain after an account or resource is removed. |
 | `users` | `User` | UUID ID, unique email, password hash, names, role, active flag, created/updated instants. No authentication service currently uses it. |
 | `account_users` | `AccountUser` | Composite key over user and AWS account, access role and created time. No account membership authorization flow currently uses it. |
 
-Associations are generally `ManyToOne(fetch = LAZY)`. The account-region migration defines its foreign keys, account/region uniqueness, and account lookup index. Other relationships do not have a complete migration-defined index or retention policy in the repository.
+Associations are generally `ManyToOne(fetch = LAZY)`. V2 defines account-region foreign keys, uniqueness, and a lookup index. V3 defines the resize-action foreign keys, one decision per recommendation, and a queue lookup index. V4 indexes account/time and time for recent audit queries. V5 permits actions without a recommendation and adds the active-resource uniqueness guard. Audit events currently have no retention policy.
 
 ### Account-scoped region configuration
 
@@ -38,7 +40,7 @@ Spring Data repositories provide account, region, resource, tag, metric, cost, r
 
 ## Risks
 
-- The expected base schema cannot be recreated from source alone; the new V2 migration assumes pre-existing `aws_accounts` and `aws_regions` tables.
+- The expected base schema cannot be recreated from source alone; V2 and V3 assume the pre-existing base tables, including `aws_accounts`, `aws_regions`, `aws_resources`, and `recommendations`.
 - Cost rows have no uniqueness constraint for account/date/service/record type, so overlapping manual/scheduled syncs can race.
 - There is no metric uniqueness constraint; read-before-write checks are not atomic.
 - No retention or partitioning policy exists for cost or metric history.

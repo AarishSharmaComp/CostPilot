@@ -9,8 +9,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.services.costexplorer.CostExplorerClient;
 import software.amazon.awssdk.services.costexplorer.model.DateInterval;
+import software.amazon.awssdk.services.costexplorer.model.Dimension;
+import software.amazon.awssdk.services.costexplorer.model.GetCostAndUsageRequest;
 import software.amazon.awssdk.services.costexplorer.model.GetCostAndUsageResponse;
+import software.amazon.awssdk.services.costexplorer.model.GetCostForecastRequest;
 import software.amazon.awssdk.services.costexplorer.model.GetCostForecastResponse;
+import software.amazon.awssdk.services.costexplorer.model.Group;
 import software.amazon.awssdk.services.costexplorer.model.MetricValue;
 import software.amazon.awssdk.services.costexplorer.model.ResultByTime;
 
@@ -22,6 +26,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.verify;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -69,6 +74,51 @@ class CostExplorerServiceTest {
         );
 
         assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+    }
+
+    @Test
+    void actualAndForecastQueriesAreScopedToTheSelectedLinkedAccount() {
+        stubCostExplorerAmounts("12.50", "USD", "7.25", "USD");
+
+        service.getCurrentMonthForecast(account.getId());
+
+        org.mockito.ArgumentCaptor<GetCostAndUsageRequest> actualRequest =
+                org.mockito.ArgumentCaptor.forClass(GetCostAndUsageRequest.class);
+        org.mockito.ArgumentCaptor<GetCostForecastRequest> forecastRequest =
+                org.mockito.ArgumentCaptor.forClass(GetCostForecastRequest.class);
+        verify(costExplorerClient).getCostAndUsage(actualRequest.capture());
+        verify(costExplorerClient).getCostForecast(forecastRequest.capture());
+        assertLinkedAccountFilter(actualRequest.getValue().filter());
+        assertLinkedAccountFilter(forecastRequest.getValue().filter());
+    }
+
+    @Test
+    void recentCostQueryIsScopedToTheSelectedLinkedAccount() {
+        MetricValue cost = MetricValue.builder().amount("2.50").unit("USD").build();
+        Group group = Group.builder()
+                .keys("Amazon EC2")
+                .metrics(Map.of("UnblendedCost", cost))
+                .build();
+        ResultByTime result = ResultByTime.builder()
+                .timePeriod(DateInterval.builder().start("2026-12-01").end("2026-12-02").build())
+                .groups(group)
+                .build();
+        when(costExplorerClient.getCostAndUsage(any(GetCostAndUsageRequest.class)))
+                .thenReturn(GetCostAndUsageResponse.builder().resultsByTime(result).build());
+
+        service.getRecentCosts(account.getId());
+
+        org.mockito.ArgumentCaptor<GetCostAndUsageRequest> request =
+                org.mockito.ArgumentCaptor.forClass(GetCostAndUsageRequest.class);
+        verify(costExplorerClient).getCostAndUsage(request.capture());
+        assertLinkedAccountFilter(request.getValue().filter());
+    }
+
+    private void assertLinkedAccountFilter(
+            software.amazon.awssdk.services.costexplorer.model.Expression filter
+    ) {
+        assertEquals(Dimension.LINKED_ACCOUNT, filter.dimensions().key());
+        assertEquals(List.of("123456789012"), filter.dimensions().values());
     }
 
     private void stubCostExplorerAmounts(
