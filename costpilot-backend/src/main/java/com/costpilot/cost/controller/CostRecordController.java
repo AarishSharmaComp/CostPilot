@@ -1,5 +1,6 @@
 package com.costpilot.cost.controller;
 
+import com.costpilot.aws.service.CostExplorerService;
 import com.costpilot.cost.dto.CostAmountResponse;
 import com.costpilot.cost.dto.CostRecordResponse;
 import com.costpilot.cost.dto.CostSummaryResponse;
@@ -23,13 +24,16 @@ public class CostRecordController {
 
     private final CostRecordService costRecordService;
     private final CostQueryService costQueryService;
+    private final CostExplorerService costExplorerService;
 
     public CostRecordController(
             CostRecordService costRecordService,
-            CostQueryService costQueryService
+            CostQueryService costQueryService,
+            CostExplorerService costExplorerService
     ) {
         this.costRecordService = costRecordService;
         this.costQueryService = costQueryService;
+        this.costExplorerService = costExplorerService;
     }
 
     @PostMapping("/sync/{accountId}")
@@ -71,11 +75,7 @@ public class CostRecordController {
             @RequestParam(defaultValue = "30") int days,
             @RequestParam(defaultValue = "false") boolean currentMonth
     ) {
-        if (currentMonth) {
-            return costQueryService.getCurrentMonthCostTrend(accountId);
-        }
-
-        return costQueryService.getCostTrend(accountId, days);
+        return costExplorerService.getCostTrend(accountId, days, currentMonth);
     }
     @GetMapping("/monthly-usage")
     public CostAmountResponse getMonthlyUsage(

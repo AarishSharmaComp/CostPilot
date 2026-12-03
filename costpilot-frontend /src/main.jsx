@@ -226,9 +226,10 @@ function normalizeTrend(trend = []) {
           day: "numeric",
         })
       : "—",
-    actual: Number(item.totalCost || 0),
-    optimized: Number(item.totalCost || 0),
+    actual: Number(item.totalCost ?? item.actual ?? 0),
+    optimized: Number(item.totalCost ?? item.actual ?? 0),
     forecast: null,
+    currency: item.currency || null,
   }));
 }
 
@@ -558,13 +559,11 @@ function Dashboard({
   dashboard,
   costForecast,
   forecastLoading,
-  selectedPeriodCost,
   currency,
+  period,
   navigate,
   openRec,
   costTrend,
-  costTrendDays,
-  setCostTrendDays,
   costTrendLoading,
 }) {
   const total = Number(dashboard.resourceCount || 0);
@@ -573,15 +572,23 @@ function Dashboard({
   const savingsCurrency = pricedRecommendations[0]?.currency || "USD";
   const realizedSavings = Number(dashboard.realizedSavings || 0);
   const normalizedCostTrend = normalizeTrend(costTrend);
-  const currentCost = Math.max(
-  0,
-  Number(costForecast?.actualMonthToDateCost || 0)
-);
-
-const forecastedMonthEnd = Math.max(
-  0,
-  Number(costForecast?.forecastedMonthEndCost || 0)
-);
+  const currentMonthSpend = Math.max(
+    0,
+    Number(costForecast?.actualMonthToDateCost || 0)
+  );
+  const selectedRangeSpend = normalizedCostTrend.reduce(
+    (sum, item) => sum + Math.max(0, Number(item.actual || 0)),
+    0
+  );
+  const isCurrentMonthPeriod = period === "Current month";
+  const spendCurrency = isCurrentMonthPeriod
+    ? costForecast?.currency || currency
+    : normalizedCostTrend.find((item) => item.currency)?.currency || currency;
+  const selectedSpend = isCurrentMonthPeriod ? currentMonthSpend : selectedRangeSpend;
+  const forecastedMonthEnd = Math.max(
+    0,
+    Number(costForecast?.forecastedMonthEndCost || 0)
+  );
 
   const idle = 0;
   const underutilized = recs.length;
@@ -602,9 +609,15 @@ const forecastedMonthEnd = Math.max(
       <div className="kpi-grid">
         <KPI
           icon={CircleDollarSign}
-          label="Current month spend"
-          value={money(selectedPeriodCost, currency)}
-          note="Actual AWS spending"
+          label={isCurrentMonthPeriod ? "Current month spend" : `${period} spend`}
+          value={(isCurrentMonthPeriod ? forecastLoading : costTrendLoading)
+            ? "Loading..."
+            : isCurrentMonthPeriod && !costForecast?.currency
+              ? "Unavailable"
+              : money(selectedSpend, spendCurrency)}
+          note={isCurrentMonthPeriod
+            ? "AWS Cost Explorer month-to-date actuals"
+            : "Positive Usage charges from synced Cost Explorer data"}
         />
 
         <KPI
@@ -636,29 +649,35 @@ const forecastedMonthEnd = Math.max(
       <AccountEmailPanel accountId={accountId} />
 
       <div className="grid-2 main-chart-row">
-        <Panel title="Cost trend">
+        <Panel title={`Cost trend · ${period}`}>
           <div className="chart-legend">
             <span><i className="dot actual" />Actual</span>
           </div>
           <div className="chart">
-            <ResponsiveContainer width="100%" height={230}>
-              <AreaChart data={costTrend}>
-                <defs>
-                  <linearGradient id="costFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#3fc1f0" stopOpacity=".25" />
-                    <stop offset="100%" stopColor="#3fc1f0" stopOpacity="0" />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid stroke="#1a222b" vertical={false} />
-                <XAxis dataKey="month" stroke="#5b6878" tickLine={false} axisLine={false} fontSize={12} />
-                <YAxis stroke="#5b6878" tickLine={false} axisLine={false} fontSize={12} />
-                <Tooltip
-                  contentStyle={{ background: "#161d26", border: "1px solid #212b35", borderRadius: 10, fontSize: 12 }}
-                  formatter={(value) => money(value, currency)}
-                />
-                <Area type="monotone" dataKey="actual" stroke="#3fc1f0" fill="url(#costFill)" strokeWidth={2.5} />
-              </AreaChart>
-            </ResponsiveContainer>
+            {costTrendLoading ? (
+              <div className="empty-inline" role="status">Loading {period.toLowerCase()} cost data…</div>
+            ) : normalizedCostTrend.length === 0 ? (
+              <div className="empty-inline">No cost trend data is available for this period.</div>
+            ) : (
+              <ResponsiveContainer width="100%" height={230}>
+                <AreaChart data={normalizedCostTrend}>
+                  <defs>
+                    <linearGradient id="costFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#3fc1f0" stopOpacity=".25" />
+                      <stop offset="100%" stopColor="#3fc1f0" stopOpacity="0" />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid stroke="#1a222b" vertical={false} />
+                  <XAxis dataKey="month" stroke="#5b6878" tickLine={false} axisLine={false} fontSize={12} />
+                  <YAxis stroke="#5b6878" tickLine={false} axisLine={false} fontSize={12} />
+                  <Tooltip
+                    contentStyle={{ background: "#161d26", border: "1px solid #212b35", borderRadius: 10, fontSize: 12 }}
+                    formatter={(value) => money(value, spendCurrency)}
+                  />
+                  <Area type="monotone" dataKey="actual" stroke="#3fc1f0" fill="url(#costFill)" strokeWidth={2.5} />
+                </AreaChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </Panel>
 
@@ -2367,8 +2386,6 @@ function App({ user, onLogout, logoutLoading, logoutError }) {
   const [costTrendDays, setCostTrendDays] = useState(30);
   const [costTrendLoading, setCostTrendLoading] = useState(false);
   const [costTrend, setCostTrend] = useState([]);
-  const [selectedPeriodCost, setSelectedPeriodCost] = useState(0);
-  const [costLoading, setCostLoading] = useState(false);
   const [costForecast, setCostForecast] = useState(emptyCostForecast);
 
 const [forecastLoading, setForecastLoading] = useState(false);
@@ -2387,7 +2404,6 @@ const [forecastLoading, setForecastLoading] = useState(false);
   const dashboardRequestSequence = useRef(0);
   const auditRequestSequence = useRef(0);
   const costTrendRequestSequence = useRef(0);
-  const selectedCostRequestSequence = useRef(0);
   const forecastRequestSequence = useRef(0);
   const resourceDetailRequestSequence = useRef(0);
   const regionRequestSequence = useRef(0);
@@ -2650,35 +2666,6 @@ const loadCostTrend = async (days = costTrendDays, selectedAccountId = accountId
     if (isCurrentRequest()) setCostTrendLoading(false);
   }
 };
-const loadSelectedPeriodCost = async (days = costTrendDays, selectedAccountId = accountId) => {
-  const requestId = ++selectedCostRequestSequence.current;
-  const isCurrentRequest = () => requestId === selectedCostRequestSequence.current;
-  if (!selectedAccountId) {
-    setSelectedPeriodCost(0);
-    setCostLoading(false);
-    return;
-  }
-  setCostLoading(true);
-
-  try {
-    let data;
-
-    if (days === 0) {
-      data = await api.getMonthlyUsage(selectedAccountId);
-    } else {
-      data = await api.getGrossUsage(selectedAccountId, days);
-    }
-
-    if (!isCurrentRequest()) return;
-    setSelectedPeriodCost(Number(data?.amount ?? 0));
-  } catch (err) {
-    if (!isCurrentRequest()) return;
-    console.error("Failed to load selected-period AWS cost:", err);
-    showToast(requestErrorMessage(err, "Could not load AWS cost."));
-  } finally {
-    if (isCurrentRequest()) setCostLoading(false);
-  }
-};
 const loadCostForecast = async (selectedAccountId = accountId) => {
   const requestId = ++forecastRequestSequence.current;
   const isCurrentRequest = () => requestId === forecastRequestSequence.current;
@@ -2783,14 +2770,12 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
     setCostTrendDays(days);
 
     loadCostTrend(days, accountId);
-    loadSelectedPeriodCost(days, accountId);
   }, [period, accountId]);
 
   const handleAccountChange = async (nextAccountId) => {
     if (!nextAccountId || nextAccountId === activeAccountId.current) return;
     activeAccountId.current = nextAccountId;
     costTrendRequestSequence.current++;
-    selectedCostRequestSequence.current++;
     forecastRequestSequence.current++;
     dashboardRequestSequence.current++;
     setAccountId(nextAccountId);
@@ -2800,7 +2785,6 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
     setErrorStatus(null);
     setDashboard(emptyDashboard);
     setCostTrend([]);
-    setSelectedPeriodCost(0);
     setCostForecast(emptyCostForecast);
     setResources([]);
     setRecs([]);
@@ -2857,7 +2841,11 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
         !result.recommendationGenerationSucceeded ? "Recommendation generation failed." : "",
       ].filter(Boolean);
       showToast([summary, ...warnings].join(" "));
-      await loadData(syncingAccountId);
+      await Promise.all([
+        loadData(syncingAccountId),
+        loadCostTrend(costTrendDays, syncingAccountId),
+        loadCostForecast(syncingAccountId),
+      ]);
     } catch (err) {
       console.error(err);
       if (activeAccountId.current === syncingAccountId) {
@@ -3052,13 +3040,11 @@ const loadCostForecast = async (selectedAccountId = accountId) => {
               dashboard={dashboard}
               costForecast={costForecast}
               forecastLoading={forecastLoading}
-              selectedPeriodCost={selectedPeriodCost}
               currency={currency}
+              period={period}
               navigate={navigate}
               openRec={handleReviewRecommendation}
               costTrend={costTrend}
-              costTrendDays={costTrendDays}
-              setCostTrendDays={setCostTrendDays}
               costTrendLoading={costTrendLoading}
             />
           )}
